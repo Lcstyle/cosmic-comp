@@ -418,6 +418,19 @@ impl FloatingLayout {
             .or(last_geometry.map(|g| g.size))
         {
             win_geo.size = size;
+
+            // Clamp last_geometry sizes that overflow the target output
+            // (e.g. window moved from portrait to landscape monitor)
+            let usable_h = output_geometry.size.h;
+            let usable_w = output_geometry.size.w;
+            if win_geo.size.h > usable_h {
+                let buffer = (usable_h as f64 * 0.1) as i32;
+                win_geo.size.h = usable_h - buffer * 2;
+            }
+            if win_geo.size.w > usable_w {
+                let buffer = (usable_w as f64 * 0.1) as i32;
+                win_geo.size.w = usable_w - buffer * 2;
+            }
         } else {
             let max_size = mapped.max_size().unwrap_or(
                 (
