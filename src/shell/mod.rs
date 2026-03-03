@@ -2130,6 +2130,12 @@ impl Shell {
             .map(|(o, _)| o)
     }
 
+    pub fn primary_output(&self) -> Option<Output> {
+        self.outputs()
+            .find(|o| o.config().xwayland_primary)
+            .cloned()
+    }
+
     pub fn builtin_output(&self) -> Option<&Output> {
         self.outputs().find(|output| output.is_internal())
     }
@@ -2704,7 +2710,10 @@ impl Shell {
         };
 
         let should_be_fullscreen = output.is_some();
-        let mut output = output.unwrap_or_else(|| seat.active_output());
+        let mut output = output.unwrap_or_else(|| {
+            self.primary_output()
+                .unwrap_or_else(|| seat.active_output())
+        });
 
         // this is beyond stupid, just to make the borrow checker happy
         let workspace = if let Some(handle) = workspace_handle.filter(|handle| {
