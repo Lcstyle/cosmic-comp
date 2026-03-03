@@ -958,15 +958,47 @@ impl Drop for MoveGrab {
                             Some((window, location.to_global(&output)))
                         }
                         _ => {
+                            // Clamp window dimensions to fit target output if it
+                            // overflows (e.g. portrait → landscape monitor move)
+                            let original_size = grab_state.window.geometry().size;
+                            let mut win_size = original_size;
+                            let mut win_loc = window_location;
+                            let layers = layer_map_for_output(&output);
+                            let non_exclusive = layers.non_exclusive_zone();
+                            std::mem::drop(layers);
+                            let usable_h = non_exclusive.size.h;
+                            let usable_w = non_exclusive.size.w;
+
+                            if win_size.h > usable_h {
+                                let buffer = (usable_h as f64 * 0.1) as i32;
+                                win_size.h = usable_h - buffer * 2;
+                                let new_y = output.geometry().loc.y
+                                    + non_exclusive.loc.y
+                                    + buffer;
+                                win_loc = Point::from((win_loc.x, new_y)).as_global();
+                            }
+                            if win_size.w > usable_w {
+                                let buffer = (usable_w as f64 * 0.1) as i32;
+                                win_size.w = usable_w - buffer * 2;
+                                let new_x = output.geometry().loc.x
+                                    + non_exclusive.loc.x
+                                    + buffer;
+                                win_loc = Point::from((new_x, win_loc.y)).as_global();
+                            }
+
                             grab_state.window.set_geometry(Rectangle::new(
-                                window_location,
-                                grab_state.window.geometry().size.as_global(),
+                                win_loc,
+                                win_size.as_global(),
                             ));
+                            if win_size != original_size {
+                                grab_state.window.configure();
+                            }
+
                             let theme = shell.theme.clone();
                             let workspace = shell.active_space_mut(&output).unwrap();
                             let (window, location) = workspace.floating_layer.drop_window(
                                 grab_state.window,
-                                window_location.to_local(&workspace.output),
+                                win_loc.to_local(&workspace.output),
                             );
 
                             if matches!(previous, ManagedLayer::Floating)
