@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::state::State;
+use crate::utils::prelude::*;
 use crate::wayland::protocols::a11y::A11yHandler;
 use anyhow::{Context, Result, anyhow};
 use cosmic_comp_config::NumlockState;
 use cosmic_config::CosmicConfigEntry;
 use cosmic_settings_daemon_config::greeter;
+use smithay::input::pointer::MotionEvent;
 use smithay::reexports::{calloop::EventLoop, wayland_server::DisplayHandle};
+use smithay::utils::SERIAL_COUNTER;
 use tracing::{info, warn};
 
 pub mod render;
@@ -46,14 +49,12 @@ pub fn init_backend_auto(
     };
 
     if res.is_ok() {
-        let output = state
-            .common
-            .shell
-            .read()
-            .outputs()
-            .next()
-            .with_context(|| "Backend initialized without output")
-            .cloned()?;
+        let shell_read = state.common.shell.read();
+        let output = shell_read
+            .primary_output()
+            .or_else(|| shell_read.outputs().next().cloned())
+            .with_context(|| "Backend initialized without output")?;
+        drop(shell_read);
         let initial_seat = crate::shell::create_seat(
             dh,
             &mut state.common.seat_state,
@@ -72,6 +73,22 @@ pub fn init_backend_auto(
             .write()
             .seats
             .add_seat(initial_seat.clone());
+
+        // Center the cursor on the initial output
+        if let Some(pointer) = initial_seat.get_pointer() {
+            let geo = output.geometry();
+            let center = geo.loc + geo.size.downscale(2);
+            pointer.motion(
+                state,
+                None,
+                &MotionEvent {
+                    location: center.to_f64().as_logical(),
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: 0,
+                },
+            );
+            pointer.frame(state);
+        }
 
         let greeter_state = match greeter::GreeterAccessibilityState::config() {
             Ok(helper) => match greeter::GreeterAccessibilityState::get_entry(&helper) {
