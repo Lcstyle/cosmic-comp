@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use smithay::output::Output;
+use smithay::wayland::compositor::{self, SurfaceAttributes};
 
 use crate::{
     backend::kms::Surface,
@@ -26,6 +27,39 @@ pub fn set_all_surfaces_dpms_on(state: &mut State) {
         let outputs: Vec<_> = state.common.shell.read().outputs().cloned().collect();
         for output in &outputs {
             state.common.send_frames(output, None);
+        }
+
+        // Direct drain of stuck pending frame callbacks for lock surfaces.
+        // send_frames may skip delivery when surface_primary_scanout_output
+        // is not yet re-established after DPMS modeset (NVIDIA blob errors).
+        let shell = state.common.shell.read();
+        let now = state.common.clock.now();
+        if let Some(session_lock) = shell.session_lock.as_ref() {
+            for output in &outputs {
+                if let Some(lock_surface) = session_lock.surfaces.get(output) {
+                    let stuck_callbacks =
+                        compositor::with_states(lock_surface.wl_surface(), |states| {
+                            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                            if attrs.current().frame_callbacks.is_empty()
+                                && !attrs.pending().frame_callbacks.is_empty()
+                            {
+                                Some(std::mem::take(&mut attrs.pending().frame_callbacks))
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(callbacks) = stuck_callbacks {
+                        tracing::warn!(
+                            output = output.name(),
+                            count = callbacks.len(),
+                            "[DPMS-ON] draining stuck pending frame callbacks for lock surface",
+                        );
+                        for callback in callbacks {
+                            callback.done(now.as_millis() as u32);
+                        }
+                    }
+                }
+            }
         }
     }
 }
