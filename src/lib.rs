@@ -45,6 +45,7 @@ pub mod hooks;
 pub mod input;
 pub mod libei;
 mod logger;
+pub mod pointer_focus_diag;
 pub mod session;
 pub mod shell;
 pub mod state;
@@ -147,6 +148,7 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
 
     // setup logger
     logger::init_logger()?;
+    pointer_focus_diag::init();
     info!("Cosmic starting up!");
 
     profiling::register_thread!("Main Thread");

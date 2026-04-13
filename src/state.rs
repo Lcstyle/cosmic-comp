@@ -322,6 +322,7 @@ pub struct Common {
     pub xwayland_shell_state: XWaylandShellState,
     pub pointer_focus_state: Option<PointerFocusState>,
     pub session_lock_layer_state: SessionLockLayerState,
+    pub pending_pointer_focus_update: bool,
 
     #[cfg(feature = "logind")]
     pub inhibit_lid_fd: Option<OwnedFd>,
@@ -835,6 +836,7 @@ impl State {
                 xwayland_state: None,
                 xwayland_shell_state,
                 pointer_focus_state: None,
+                pending_pointer_focus_update: false,
                 dbus_state,
                 keyboard_layout_state,
                 session_lock_layer_state,
