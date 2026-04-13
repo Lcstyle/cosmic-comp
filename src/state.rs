@@ -292,6 +292,7 @@ pub struct Common {
     pub xwayland_state: Option<XWaylandState>,
     pub xwayland_shell_state: XWaylandShellState,
     pub pointer_focus_state: Option<PointerFocusState>,
+    pub pending_pointer_focus_update: bool,
 
     #[cfg(feature = "systemd")]
     pub inhibit_lid_fd: Option<OwnedFd>,
@@ -800,6 +801,7 @@ impl State {
                 xwayland_state: None,
                 xwayland_shell_state,
                 pointer_focus_state: None,
+                pending_pointer_focus_update: false,
 
                 #[cfg(feature = "systemd")]
                 inhibit_lid_fd: None,

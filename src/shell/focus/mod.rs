@@ -707,26 +707,88 @@ fn update_focus_target(
     }
 }
 
-fn update_pointer_focus(state: &mut State, seat: &Seat<State>) {
+pub(crate) fn update_pointer_focus(state: &mut State, seat: &Seat<State>) {
+    use crate::pointer_focus_diag as diag;
+
     if let Some(pointer) = seat.get_pointer() {
-        let output = seat.active_output();
+        // GPT Root Cause #1: Never change focus while any button is down (implicit grab)
+        let any_button_down = pointer.is_grabbed();
+        if any_button_down {
+            diag::log("FOCUS", "SKIPPED — pointer is grabbed (button down), would break click sequence");
+            return;
+        }
+
         let position = pointer.current_location().as_global();
 
+        // Determine output from cursor position, not stale seat.active_output()
         let shell = state.common.shell.write();
+        let cursor_output = shell.outputs()
+            .find(|o| {
+                let geo = o.geometry();
+                position.x >= geo.loc.x as f64 && position.x < (geo.loc.x + geo.size.w) as f64
+                    && position.y >= geo.loc.y as f64 && position.y < (geo.loc.y + geo.size.h) as f64
+            })
+            .cloned();
+
+        let Some(output) = cursor_output else {
+            drop(shell);
+            diag::log("FOCUS", "no output found for cursor position — skipping");
+            return;
+        };
+
         let under = State::surface_under(position, &output, &shell)
             .map(|(target, pos)| (target, pos.as_logical()));
         drop(shell);
 
-        if pointer.current_focus().as_ref() != under.as_ref().map(|(target, _)| target) {
+        // GPT Root Cause #2: Don't clear focus to None — that drops clicks
+        if under.is_none() && pointer.current_focus().is_some() {
+            diag::log("FOCUS", &format!(
+                "SKIPPED — surface_under=None but have focus, would clear focus (stale scene). pos=({:.0},{:.0}) output={}",
+                position.x, position.y, output.name()));
+            return;
+        }
+
+        let changed = pointer.current_focus().as_ref() != under.as_ref().map(|(target, _)| target);
+
+        // DIAG: Theory 1/2 — log every invocation when pending flag is set
+        if state.common.pending_pointer_focus_update {
+            diag::log("FOCUS", &format!(
+                "PENDING pos=({:.0},{:.0}) under={} focus={} changed={} output={}",
+                position.x, position.y, under.is_some(), pointer.current_focus().is_some(),
+                changed, output.name()));
+        }
+
+        // Clear the pending flag once we find a surface
+        if state.common.pending_pointer_focus_update && under.is_some() {
+            diag::log("FOCUS", "clearing pending_pointer_focus_update (surface found)");
+            state.common.pending_pointer_focus_update = false;
+        }
+
+        if changed {
+            diag::log("FOCUS", &format!(
+                ">>> FOCUS CHANGE: sending synthetic pointer.motion + frame, under={}",
+                under.is_some()));
+
+            let serial = SERIAL_COUNTER.next_serial();
+            let time = state.common.clock.now().as_millis();
             pointer.motion(
                 state,
                 under,
                 &MotionEvent {
                     location: pointer.current_location(),
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time: state.common.clock.now().as_millis(),
+                    serial,
+                    time,
                 },
             );
+            pointer.frame(state);
+
+            let mut shell = state.common.shell.write();
+            shell.update_pointer_position(position.to_local(&output), &output);
+
+            if seat.active_output() != output {
+                diag::log("FOCUS", &format!("switching active output to {}", output.name()));
+                seat.set_active_output(&output);
+            }
         }
     }
 }

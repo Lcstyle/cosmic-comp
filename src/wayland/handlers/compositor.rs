@@ -366,6 +366,9 @@ impl CompositorHandler for State {
             if changed {
                 shell.workspaces.recalculate();
             }
+            // GPT recommendation: do NOT call update_pointer_focus from commit handler.
+            // Commit handlers should only update scene/state, not route input.
+            // The post-render callback will handle it via pending_pointer_focus_update.
         }
     }
 }
@@ -417,12 +420,22 @@ impl State {
             .map(|pending| pending.surface.clone())
             && !layer_surface_check_inital_configure(&layer_surface)
         {
-            // compute initial dimensions by mapping
-            if let Some(target) = shell.map_layer(&layer_surface) {
-                let seat = shell.seats.last_active().clone();
-                std::mem::drop(shell);
+            let focus_target = shell.map_layer(&layer_surface);
+            let seat = shell.seats.last_active().clone();
+            std::mem::drop(shell);
+
+            if let Some(target) = focus_target {
                 Shell::set_focus(self, Some(&target), &seat, None, false);
             }
+
+            // Defer pointer focus re-evaluation until after the next render.
+            // surface_under() depends on surface_view which the renderer populates.
+            self.common.pending_pointer_focus_update = true;
+            self.backend.schedule_render(&seat.active_output());
+            crate::pointer_focus_diag::log("MAP-LAYER", &format!(
+                "set pending_pointer_focus_update, scheduled render for {:?}",
+                seat.active_output().name()));
+
             layer_surface.layer_surface().send_configure();
             return true;
         };

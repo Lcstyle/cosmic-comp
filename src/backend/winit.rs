@@ -187,6 +187,16 @@ pub fn init_backend(
                     error!(?err, "Failed to render frame.");
                     render_ping.ping();
                 }
+
+                if state.common.pending_pointer_focus_update {
+                    crate::pointer_focus_diag::log("WINIT-POST-RENDER",
+                        "pending_pointer_focus_update — calling update_pointer_focus");
+                    let shell = state.common.shell.read();
+                    let seat = shell.seats.last_active().clone();
+                    drop(shell);
+                    crate::shell::focus::update_pointer_focus(state, &seat);
+                }
+
                 profiling::finish_frame!();
             })
             .map_err(|_| anyhow::anyhow!("Failed to init eventloop timer for winit"))?,
