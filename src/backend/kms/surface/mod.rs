@@ -290,6 +290,16 @@ impl Surface {
                         return;
                     }
                     state.common.update_primary_output(&output_clone, &states);
+
+                    // DIAG: Theory 2 — does this fire too often?
+                    if state.common.pending_pointer_focus_update {
+                        crate::pointer_focus_diag::log("KMS-POST-RENDER",
+                            "pending_pointer_focus_update — calling update_pointer_focus");
+                        let shell = state.common.shell.read();
+                        let seat = shell.seats.last_active().clone();
+                        drop(shell);
+                        crate::shell::focus::update_pointer_focus(state, &seat);
+                    }
                     let kms = state.backend.kms();
                     let surface = &mut kms
                         .drm_devices
