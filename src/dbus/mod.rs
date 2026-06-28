@@ -91,11 +91,106 @@ async fn init_session(state: &DBusState) -> zbus::Result<()> {
 async fn init_system(state: &DBusState) -> zbus::Result<()> {
     let conn = state.system_conn().await?.clone();
     let evlh = state.0.evlh.clone();
-    state.spawn(async move {
-        if let Err(err) = power_hot_plug_task(conn, evlh).await {
-            tracing::warn!(?err, "Failed to initialize dbus handlers");
+    state.spawn({
+        let conn = conn.clone();
+        let evlh = evlh.clone();
+        async move {
+            if let Err(err) = power_hot_plug_task(conn, evlh).await {
+                tracing::warn!(?err, "Failed to initialize dbus handlers");
+            }
         }
     });
+    #[cfg(feature = "logind")]
+    state.spawn(async move {
+        if let Err(err) = sleep_listen_task(conn, evlh).await {
+            tracing::warn!(?err, "Failed to listen for PrepareForSleep signals");
+        }
+    });
+    Ok(())
+}
+
+/// Subscribe to logind's `PrepareForSleep` D-Bus signal so we can cleanly
+/// pause / resume the compositor around system sleep.
+///
+/// On `start == true` (entering sleep):
+///   - Pause the session (DRM, libinput, leases) so we don't touch hardware
+///     while it's powered down.
+///   - Drop the delay-type sleep inhibitor so logind proceeds with the suspend.
+///
+/// On `start == false` (resumed):
+///   - Schedule reacquiring the sleep inhibitor for the next cycle.
+///   - We do NOT call `resume_session` ourselves — libseat already fires
+///     `SessionEvent::ActivateSession` for that path.
+#[cfg(feature = "logind")]
+async fn sleep_listen_task(
+    conn: zbus::Connection,
+    evlh: LoopHandle<'static, State>,
+) -> Result<()> {
+    use logind_zbus::manager::ManagerProxy;
+
+    let manager = ManagerProxy::new(&conn)
+        .await
+        .context("Failed to create logind manager proxy for sleep signals")?;
+
+    // Acquire the initial inhibitor lock. We do this through the event loop so
+    // we can grab a `&Common` reference — the conn under `DBusState` is already
+    // live (it was block_on'd during DBusState::init), so the synchronous
+    // inhibit call inside `inhibit_sleep` will complete quickly.
+    evlh.insert_idle(|state| {
+        if state.common.inhibit_sleep_fd.is_none() {
+            match crate::dbus::logind::inhibit_sleep(&state.common) {
+                Ok(fd) => {
+                    state.common.inhibit_sleep_fd = Some(fd);
+                }
+                Err(err) => {
+                    tracing::warn!(?err, "Failed to acquire initial sleep inhibitor lock");
+                }
+            }
+        }
+    });
+
+    let stream = manager
+        .receive_prepare_for_sleep()
+        .await
+        .context("Failed to subscribe to PrepareForSleep")?;
+    let source =
+        StreamSource::new(stream).expect("StreamSource::new should not fail for a Stream");
+
+    evlh.insert_source(source, |signal, _, state| {
+        let Some(signal) = signal else {
+            // Stream ended; nothing more to do.
+            return;
+        };
+        let Ok(args) = signal.args() else {
+            return;
+        };
+        if args.start {
+            // Entering sleep: pause the backend if it's KMS, then release the
+            // inhibitor lock so logind can actually suspend.
+            if matches!(state.backend, BackendData::Kms(_)) {
+                state.pause_session();
+            }
+            // Drop releases the OwnedFd and tells logind we're done preparing.
+            let _ = state.common.inhibit_sleep_fd.take();
+        } else {
+            // Resumed: schedule reacquiring the inhibitor for the next cycle.
+            // We do NOT resume the session here — libseat's
+            // `SessionEvent::ActivateSession` already handles that path.
+            state.common.event_loop_handle.insert_idle(|state| {
+                match crate::dbus::logind::inhibit_sleep(&state.common) {
+                    Ok(fd) => {
+                        state.common.inhibit_sleep_fd = Some(fd);
+                    }
+                    Err(err) => {
+                        warn!(?err, "Failed to re-acquire sleep inhibitor lock");
+                    }
+                }
+            });
+        }
+    })
+    .map_err(|InsertError { error, .. }| error)
+    .with_context(|| "Failed to add PrepareForSleep stream to event_loop")?;
+
     Ok(())
 }
 

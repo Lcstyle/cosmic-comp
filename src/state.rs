@@ -300,6 +300,8 @@ pub struct Common {
 
     #[cfg(feature = "logind")]
     pub inhibit_lid_fd: Option<OwnedFd>,
+    #[cfg(feature = "logind")]
+    pub inhibit_sleep_fd: Option<OwnedFd>,
 
     pub with_xwayland: bool,
 }
@@ -806,6 +808,8 @@ impl State {
 
                 #[cfg(feature = "logind")]
                 inhibit_lid_fd: None,
+                #[cfg(feature = "logind")]
+                inhibit_sleep_fd: None,
 
                 with_xwayland,
             },
