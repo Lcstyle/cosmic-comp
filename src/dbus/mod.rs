@@ -182,19 +182,21 @@ async fn sleep_listen_task(
             // Drop releases the OwnedFd and tells logind we're done preparing.
             let _ = state.common.inhibit_sleep_fd.take();
         } else {
-            // Resumed: schedule reacquiring the inhibitor for the next cycle.
-            // We do NOT resume the session here — libseat's
-            // `SessionEvent::ActivateSession` already handles that path.
-            state.common.event_loop_handle.insert_idle(|state| {
-                match crate::dbus::logind::inhibit_sleep(&state.common) {
-                    Ok(fd) => {
-                        state.common.inhibit_sleep_fd = Some(fd);
-                    }
-                    Err(err) => {
-                        warn!(?err, "Failed to re-acquire sleep inhibitor lock");
-                    }
+            // Resumed: re-acquire the inhibitor synchronously, before control
+            // returns to the event loop. Using `insert_idle` here used to
+            // create a race where logind could re-trigger suspend within
+            // milliseconds of resume, before the deferred callback ran,
+            // causing a double-sleep cycle. We do NOT resume the session
+            // here — libseat's `SessionEvent::ActivateSession` already
+            // handles that path.
+            match crate::dbus::logind::inhibit_sleep(&state.common) {
+                Ok(fd) => {
+                    state.common.inhibit_sleep_fd = Some(fd);
                 }
-            });
+                Err(err) => {
+                    warn!(?err, "Failed to re-acquire sleep inhibitor lock");
+                }
+            }
         }
     })
     .map_err(|InsertError { error, .. }| error)
