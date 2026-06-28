@@ -44,6 +44,7 @@ use smithay::{
     },
     utils::{Clock, DevPath, Monotonic, Size},
     wayland::{
+        compositor::{self, SurfaceAttributes},
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal},
         drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
         relative_pointer::RelativePointerManagerState,
@@ -466,6 +467,56 @@ impl State {
 
             OutputPowerState::refresh(state);
             state.common.refresh();
+
+            // Drain pending frame callbacks on lock surfaces that may be stuck
+            // after S3 resume. A wl_surface.frame() request can land in pending
+            // state without a follow-up commit; send_frames_surface_tree only
+            // drains current state, so without this the lock client's render
+            // loop deadlocks.
+            {
+                let shell = state.common.shell.read();
+                let lock_surfaces: Vec<_> = if let Some(session_lock) =
+                    shell.session_lock.as_ref()
+                {
+                    shell
+                        .outputs()
+                        .filter_map(|output| {
+                            session_lock
+                                .surfaces
+                                .get(output)
+                                .map(|ls| (output.clone(), ls.clone()))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                std::mem::drop(shell);
+
+                let now = state.common.clock.now();
+                for (output, lock_surface) in &lock_surfaces {
+                    let stuck_callbacks =
+                        compositor::with_states(lock_surface.wl_surface(), |states| {
+                            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                            if attrs.current().frame_callbacks.is_empty()
+                                && !attrs.pending().frame_callbacks.is_empty()
+                            {
+                                Some(std::mem::take(&mut attrs.pending().frame_callbacks))
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(callbacks) = stuck_callbacks {
+                        warn!(
+                            output = output.name(),
+                            count = callbacks.len(),
+                            "Resume: draining stuck pending frame callbacks for lock surface",
+                        );
+                        for callback in callbacks {
+                            callback.done(now.as_millis() as u32);
+                        }
+                    }
+                }
+            }
         });
         loop_signal.wakeup();
     }
