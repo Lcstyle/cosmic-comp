@@ -470,7 +470,7 @@ impl State {
         loop_signal.wakeup();
     }
 
-    fn pause_session(&mut self) {
+    pub(crate) fn pause_session(&mut self) {
         let backend = self.backend.kms();
         backend.libinput.suspend();
         for device in backend.drm_devices.values_mut() {
