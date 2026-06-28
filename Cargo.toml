@@ -162,3 +162,6 @@ iced_graphics = { path = "../libcosmic/iced/graphics" }
 [patch.crates-io]
 smithay = { git = "https://github.com/smithay/smithay.git", rev = "e3d461a" }
 smithay-egui = { git = "https://github.com/Smithay/smithay-egui.git", rev = "6511552" }
+# libcosmic's iced pulls cosmic-text 0.19 from crates.io; redirect to our fork
+# so Direction / Selection::Block etc resolve.
+cosmic-text = { path = "../cosmic-text" }

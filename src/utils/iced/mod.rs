@@ -1185,7 +1185,8 @@ impl<P: Program + Send + 'static> IcedElement<P> {
                     Result::<_, ()>::Ok(damage)
                 });
 
-                // trim the shape cache
+                // trim the shape cache (only available when cosmic-text's shape-run-cache feature is enabled)
+                #[cfg(feature = "shape-run-cache")]
                 {
                     let mut font_system = font_system().write().unwrap();
                     font_system.raw().shape_run_cache.trim(1024);
