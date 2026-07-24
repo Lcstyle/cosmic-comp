@@ -3,29 +3,27 @@ use cosmic::{
     Apply,
     iced::{
         Element,
-        core::{
-            Background, Border, Clipboard, Color, Length, Point, Rectangle, Renderer, Shell, Size,
-            Vector, event,
-            layout::{Layout, Limits, Node},
-            mouse, overlay, renderer,
-            widget::{
-                Widget,
-                operation::{
-                    Operation, Scrollable,
-                    scrollable::{AbsoluteOffset, RelativeOffset},
-                },
-                tree::{self, Tree},
-            },
-        },
         id::Id,
-        widget::{
-            self,
-            container::{Catalog, draw_background},
-        },
+        widget::{self, container::Catalog},
     },
     theme,
     widget::icon::from_name,
 };
+use iced_core::{
+    Background, Border, Clipboard, Color, Length, Point, Rectangle, Renderer, Shell, Size,
+    Vector, event,
+    layout::{Layout, Limits, Node},
+    mouse, overlay, renderer,
+    widget::{
+        Widget,
+        operation::{
+            Operation, Scrollable,
+            scrollable::{AbsoluteOffset, RelativeOffset},
+        },
+        tree::{self, Tree},
+    },
+};
+use iced_widget::container::draw_background;
 use keyframe::{
     ease,
     functions::{EaseInOutCubic, EaseOutCubic},
@@ -385,8 +383,8 @@ where
                 >= MIN_ACTIVE_TAB_WIDTH
             {
                 // just use a flex layout
-                cosmic::iced::core::layout::flex::resolve(
-                    cosmic::iced::core::layout::flex::Axis::Horizontal,
+                iced_core::layout::flex::resolve(
+                    iced_core::layout::flex::Axis::Horizontal,
                     renderer,
                     &limits,
                     self.width,

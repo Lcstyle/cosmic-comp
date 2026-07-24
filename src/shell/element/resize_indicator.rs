@@ -13,12 +13,12 @@ use cosmic::{
     Apply,
     iced::{
         Alignment,
-        core::{Background, Border, Color, Length},
         widget::{container, row, space},
     },
     theme,
     widget::{icon::from_name, text},
 };
+use iced_core::{Background, Border, Color, Length};
 use cosmic_settings_config::shortcuts::action::{Action, ResizeDirection};
 use smithay::{
     backend::renderer::ImportMem,

@@ -3,7 +3,7 @@ use std::{sync::Mutex, time::Instant};
 use calloop::LoopHandle;
 use cosmic::{
     Apply,
-    iced::{Alignment, Background, Border, Length, alignment::Vertical, widget as iced_widget},
+    iced::{Alignment, Background, Border, Length, alignment::Vertical},
     theme,
     widget::{self, icon::Named},
 };

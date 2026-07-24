@@ -9,12 +9,12 @@ use cosmic::{
     Apply,
     iced::{
         Alignment,
-        core::{Background, Border, Color, Length},
         widget::{container, row},
     },
     theme,
     widget::{icon::from_name, space, text},
 };
+use iced_core::{Background, Border, Color, Length};
 use smithay::{
     backend::renderer::ImportMem,
     desktop::space::SpaceElement,

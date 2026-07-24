@@ -9,14 +9,12 @@ use std::{
 use calloop::LoopHandle;
 use cosmic::{
     Apply as _, Task,
-    iced::{
-        Alignment, Background,
-        core::{Border, Length, Rectangle as IcedRectangle, alignment::Horizontal},
-        widget::{self as iced_widget, Row, text::Style as TextStyle},
-    },
+    iced::{Alignment, Background},
     theme,
     widget::{button, divider, icon::from_name, menu::menu_column::MenuColumn, space, text},
 };
+use iced_core::{Border, Length, Rectangle as IcedRectangle, alignment::Horizontal};
+use iced_widget::{self, Row, text::Style as TextStyle};
 use smithay::{
     backend::{
         input::{ButtonState, InputTime, TabletToolDescriptor, TouchSlot},
