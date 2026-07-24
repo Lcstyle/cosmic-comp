@@ -1,14 +1,12 @@
 use cosmic::{
-    iced::{
-        Alignment, Element,
-        core::{
-            Background, Border, Clipboard, Color, Event, Layout, Length, Rectangle,
-            Renderer as IcedRenderer, Shell, Size, layout, mouse, overlay,
-            renderer::{Quad, Style},
-            widget::{Id, Tree, Widget, tree},
-        },
-    },
+    iced::{Alignment, Element},
     widget::button::Catalog,
+};
+use iced_core::{
+    Background, Border, Clipboard, Color, Event, Layout, Length, Rectangle,
+    Renderer as IcedRenderer, Shell, Size, layout, mouse, overlay,
+    renderer::{Quad, Style},
+    widget::{Id, Tree, Widget, tree},
 };
 
 pub struct SubmenuItem<'a, Message> {

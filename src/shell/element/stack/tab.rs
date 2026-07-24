@@ -3,18 +3,19 @@ use cosmic::{
     font::Font,
     iced::{
         Background,
-        core::{
-            Border, Clipboard, Color, Length, Rectangle, Shell, Size, alignment, event,
-            layout::{Layout, Limits, Node},
-            mouse, overlay, renderer,
-            text::{Ellipsize, EllipsizeHeightLimit, Shaping, Wrapping},
-            widget::{Id, Widget, operation::Operation, tree::Tree},
-        },
-        widget::{self, container::draw_background, rule::FillMode, scrollable::AbsoluteOffset},
+        widget::{self, container::draw_background, rule::FillMode},
     },
     theme,
     widget::{Icon, icon::from_name, text},
 };
+use iced_core::{
+    Border, Clipboard, Color, Length, Rectangle, Shell, Size, alignment, event,
+    layout::{Layout, Limits, Node},
+    mouse, overlay, renderer,
+    text::{Ellipsize, EllipsizeHeightLimit, Shaping, Wrapping},
+    widget::{Id, Widget, operation::Operation, tree::Tree},
+};
+use iced_widget::scrollable::AbsoluteOffset;
 
 #[derive(Clone, Copy)]
 pub(super) enum TabRuleTheme {
@@ -310,8 +311,8 @@ where
             .min_height(size.height)
             .width(size.width)
             .height(size.height);
-        cosmic::iced::core::layout::flex::resolve(
-            cosmic::iced::core::layout::flex::Axis::Horizontal,
+        iced_core::layout::flex::resolve(
+            iced_core::layout::flex::Axis::Horizontal,
             renderer,
             &limits,
             Length::Fill,

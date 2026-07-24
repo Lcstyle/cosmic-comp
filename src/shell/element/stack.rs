@@ -23,15 +23,12 @@ use crate::{
 use calloop::LoopHandle;
 use cosmic::{
     Apply, Element as CosmicElement, Theme,
-    iced::{
-        Alignment,
-        core::{Background, Border, Color, Length, border::Radius},
-        id::Id,
-        runtime::Task,
-        widget::{self as iced_widget, scrollable::AbsoluteOffset},
-    },
+    iced::{Alignment, id::Id},
     theme, widget as cosmic_widget,
 };
+use iced_core::{Background, Border, Color, Length, border::Radius};
+use iced_runtime::Task;
+use iced_widget::scrollable::AbsoluteOffset;
 use cosmic_comp_config::AppearanceConfig;
 use cosmic_settings_config::shortcuts;
 use shortcuts::action::{Direction, FocusDirection};

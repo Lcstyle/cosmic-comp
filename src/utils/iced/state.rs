@@ -1,15 +1,13 @@
 use super::IcedProgram as Program;
-use cosmic::iced::{
-    core::{
-        self as iced_core, Clipboard, Size,
-        event::{self, Event},
-        mouse, renderer,
-        widget::operation::{self, Operation},
-    },
-    runtime::{
-        Task,
-        user_interface::{self, UserInterface},
-    },
+use iced_core::{
+    Clipboard, Size,
+    event::{self, Event},
+    mouse, renderer,
+    widget::operation::{self, Operation},
+};
+use iced_runtime::{
+    Task,
+    user_interface::{self, UserInterface},
 };
 
 /// The execution state of a [`Program`]. It leverages caching, event
@@ -132,7 +130,7 @@ where
         messages.append(&mut self.queued_messages);
 
         let task = if messages.is_empty() {
-            if let cosmic::iced::runtime::user_interface::State::Updated {
+            if let user_interface::State::Updated {
                 mouse_interaction, ..
             } = state
             {
@@ -158,7 +156,7 @@ where
             let mut user_interface =
                 build_user_interface(id, &mut self.program, temp_cache, renderer, bounds);
 
-            if let cosmic::iced::runtime::user_interface::State::Updated {
+            if let user_interface::State::Updated {
                 mouse_interaction, ..
             } = state
             {
