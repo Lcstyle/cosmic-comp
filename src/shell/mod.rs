@@ -5094,8 +5094,14 @@ impl Shell {
         let mut output_presentation_feedback = OutputPresentationFeedback::new(output);
 
         if let Some(active) = self.active_space(output) {
-            for fs in active.get_fullscreen_surfaces() {
-                fs.surface.take_presentation_feedback(
+            // Fullscreen windows live in `Workspace::fullscreen`, not in `mapped()`.
+            // `update_primary_output` walks them; skipping them here means their
+            // presentation feedback is never taken and every frame reports discarded.
+            for fullscreen in active
+                .get_fullscreen_surfaces()
+                .filter(|f| f.alive() && f.ended_at.is_none())
+            {
+                fullscreen.surface.take_presentation_feedback(
                     &mut output_presentation_feedback,
                     surface_primary_scanout_output,
                     |surface, _| {
@@ -5109,6 +5115,22 @@ impl Shell {
             }
 
             active.mapped().for_each(|mapped| {
+                mapped.active_window().take_presentation_feedback(
+                    &mut output_presentation_feedback,
+                    surface_primary_scanout_output,
+                    |surface, _| {
+                        surface_presentation_feedback_flags_from_states(
+                            surface,
+                            None,
+                            render_element_states,
+                        )
+                    },
+                );
+            });
+        }
+
+        if let Some(set) = self.workspaces.sets.get(output) {
+            set.sticky_layer.mapped().for_each(|mapped| {
                 mapped.active_window().take_presentation_feedback(
                     &mut output_presentation_feedback,
                     surface_primary_scanout_output,
