@@ -78,6 +78,13 @@ impl Seats {
         self.last_active.as_ref().expect("No seat?")
     }
 
+    /// Like [`Self::last_active`], but yields `None` instead of panicking when
+    /// there is no seat yet. Surface threads can render while the shell is
+    /// still being constructed, and a panic there takes down the compositor.
+    pub fn try_last_active(&self) -> Option<&Seat<State>> {
+        self.last_active.as_ref()
+    }
+
     pub fn update_last_active(&mut self, seat: &Seat<State>) {
         self.last_active = Some(seat.clone());
     }

@@ -299,9 +299,11 @@ impl Surface {
                         crate::pointer_focus_diag::log("KMS-POST-RENDER",
                             "pending_pointer_focus_update — calling update_pointer_focus");
                         let shell = state.common.shell.read();
-                        let seat = shell.seats.last_active().clone();
+                        let seat = shell.seats.try_last_active().cloned();
                         drop(shell);
-                        crate::shell::focus::update_pointer_focus(state, &seat);
+                        if let Some(seat) = seat {
+                            crate::shell::focus::update_pointer_focus(state, &seat);
+                        }
                     }
                     let kms = state.backend.kms();
                     let surface = &mut kms
@@ -1081,8 +1083,14 @@ impl SurfaceThreadState {
             let animations_going = shell.animations_going();
             let output = self.mirroring.as_ref().unwrap_or(&self.output);
             if let Some((_, workspace)) = shell.workspaces.active(output) {
-                let seat = shell.seats.last_active();
-                if let Some(fullscreen_surface) = workspace.get_fullscreen(seat) {
+                // No seat yet means the shell is still coming up, so there cannot
+                // be an active fullscreen surface either - fall through rather than
+                // panicking, which would kill the whole compositor.
+                let fullscreen = shell
+                    .seats
+                    .try_last_active()
+                    .and_then(|seat| workspace.get_fullscreen(seat));
+                if let Some(fullscreen_surface) = fullscreen {
                     const _30_FPS: Duration = Duration::from_nanos(1_000_000_000 / 30);
                     (
                         true,
