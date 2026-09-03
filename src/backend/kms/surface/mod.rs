@@ -748,6 +748,19 @@ impl SurfaceThreadState {
                 .remove(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT);
         }
         self.compositor = Some(compositor);
+
+        // The buffer contents did not survive suspend, but the damage tracker
+        // still believes it knows what is in each buffer, so it would repaint
+        // only the damaged regions and leave whatever came back on screen
+        // everywhere else. That is the post-resume corruption that clears
+        // wherever something happens to damage the surface (hovering a widget,
+        // a clock ticking). Reset the buffer ages so every buffer in the
+        // swapchain is treated as unknown and fully repainted, then force a
+        // redraw so it happens now rather than at the next damage event.
+        if let Some(compositor) = self.compositor.as_mut() {
+            compositor.reset_buffers();
+        }
+        self.queue_redraw(true);
     }
 
     fn node_added(

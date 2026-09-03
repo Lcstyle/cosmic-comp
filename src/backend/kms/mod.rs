@@ -518,36 +518,6 @@ impl State {
                 }
             }
 
-            // Force clients to repaint after resume.
-            //
-            // Client buffer contents do not reliably survive S3 on this driver:
-            // a surface that does not commit a new buffer keeps displaying
-            // whatever came back, which is often garbage. Wayland gives an idle
-            // client no reason to redraw - its pre-suspend buffer is assumed
-            // still valid - and a frame callback only paces a client that
-            // already wants to draw, so neither recovers on its own. A
-            // configure does make toolkits repaint, so send one to every
-            // toplevel and layer surface. Geometry is unchanged, so the cost is
-            // one redraw per surface.
-            {
-                let shell = state.common.shell.read();
-                for mapped in shell.mapped() {
-                    for (surface, _) in mapped.windows() {
-                        surface.send_configure();
-                    }
-                }
-                for space in shell.workspaces.spaces() {
-                    for fullscreen in space.get_fullscreen_surfaces() {
-                        fullscreen.surface.send_configure();
-                    }
-                }
-                for output in shell.outputs() {
-                    let map = smithay::desktop::layer_map_for_output(output);
-                    for layer in map.layers() {
-                        layer.layer_surface().send_configure();
-                    }
-                }
-            }
         });
         loop_signal.wakeup();
     }
