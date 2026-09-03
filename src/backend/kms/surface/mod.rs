@@ -137,6 +137,9 @@ pub struct SurfaceThreadState {
     vrr_mode: AdaptiveSync,
     frame_flags: FrameFlags,
     compositor: Option<GbmDrmOutput>,
+    /// Set while this surface is suspended, so `resume` can tell an actual
+    /// resume from the initial hand-off of a newly created surface.
+    suspended: bool,
 
     state: QueueState,
     timings: Timings,
@@ -562,6 +565,7 @@ fn surface_thread(
         target_node,
         active,
         compositor: None,
+        suspended: false,
         frame_flags: FrameFlags::DEFAULT,
         vrr_mode: AdaptiveSync::Disabled,
 
@@ -696,6 +700,7 @@ fn surface_thread(
 impl SurfaceThreadState {
     fn suspend(&mut self, tx: SyncSender<()>) {
         self.active.store(false, Ordering::SeqCst);
+        self.suspended = true;
         let _ = self.compositor.take();
 
         match std::mem::replace(&mut self.state, QueueState::Idle) {
@@ -749,18 +754,25 @@ impl SurfaceThreadState {
         }
         self.compositor = Some(compositor);
 
-        // The buffer contents did not survive suspend, but the damage tracker
-        // still believes it knows what is in each buffer, so it would repaint
-        // only the damaged regions and leave whatever came back on screen
-        // everywhere else. That is the post-resume corruption that clears
-        // wherever something happens to damage the surface (hovering a widget,
-        // a clock ticking). Reset the buffer ages so every buffer in the
-        // swapchain is treated as unknown and fully repainted, then force a
-        // redraw so it happens now rather than at the next damage event.
-        if let Some(compositor) = self.compositor.as_mut() {
-            compositor.reset_buffers();
+        // `resume` also runs for the initial hand-off of a newly created
+        // surface, where there is nothing to repair and the rest of the state
+        // is not built yet. Forcing a redraw there renders before the seat
+        // exists and panics the surface thread, so only repair a real resume.
+        if std::mem::take(&mut self.suspended) {
+            // The buffer contents did not survive suspend, but the damage
+            // tracker still believes it knows what is in each buffer, so it
+            // would repaint only the damaged regions and leave whatever came
+            // back on screen everywhere else. That is the post-resume
+            // corruption that clears wherever something happens to damage the
+            // surface (hovering a widget, a clock ticking). Reset the buffer
+            // ages so every buffer is treated as unknown and fully repainted,
+            // then force a redraw so it happens now rather than whenever the
+            // next damage event arrives.
+            if let Some(compositor) = self.compositor.as_mut() {
+                compositor.reset_buffers();
+            }
+            self.queue_redraw(true);
         }
-        self.queue_redraw(true);
     }
 
     fn node_added(
