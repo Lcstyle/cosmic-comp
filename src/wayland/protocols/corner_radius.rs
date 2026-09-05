@@ -16,7 +16,9 @@ use smithay::wayland::compositor::add_pre_commit_hook;
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::compositor::{BufferAssignment, Cacheable, SurfaceAttributes};
 use smithay::wayland::shell::wlr_layer::WlrLayerShellHandler;
-use smithay::wayland::shell::xdg::{SurfaceCachedState, XdgShellSurfaceUserData};
+use smithay::wayland::shell::xdg::{
+    SurfaceCachedState, XdgShellSurfaceUserData, XdgToplevelSurfaceData,
+};
 use smithay::wayland::viewporter::ViewportCachedState;
 use smithay::{
     reexports::{
@@ -615,11 +617,12 @@ fn xdg_radius_hook<D: 'static>(_state: &mut D, _dh: &DisplayHandle, surface: &Wl
             .cached_state
             .get::<CacheableCorners>()
             .pending();
-        if surface_data
+        let geometry = surface_data
             .cached_state
             .get::<SurfaceCachedState>()
             .pending()
-            .geometry
+            .geometry;
+        if geometry
             .zip(corners.0.as_ref())
             .is_some_and(|(geo, corners)| {
                 let half_min_dim = (geo.size.w.min(geo.size.h) / 2) as u32;
@@ -634,6 +637,41 @@ fn xdg_radius_hook<D: 'static>(_state: &mut D, _dh: &DisplayHandle, surface: &Wl
             if let Some((_, obj)) = hook_ref.as_ref()
                 && let Ok(obj) = obj.upgrade()
             {
+                // LOCAL DIAGNOSTIC, not upstream. Upstream holds that this error is
+                // correct behaviour (cosmic-comp PR #2638: the client must submit a
+                // new radius in the same commit that acks a smaller configure), so
+                // the actionable question is *which* client fails to do that. Rate
+                // limited to once per 10s so it cannot amplify the very storm it
+                // exists to diagnose - these fire hundreds of times a second.
+                {
+                    use std::sync::atomic::{AtomicU64, Ordering};
+                    static LAST_LOG: AtomicU64 = AtomicU64::new(0);
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let last = LAST_LOG.load(Ordering::Relaxed);
+                    if now.saturating_sub(last) >= 10
+                        && LAST_LOG
+                            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                            .is_ok()
+                    {
+                        let (app_id, title) = surface_data
+                            .data_map
+                            .get::<XdgToplevelSurfaceData>()
+                            .and_then(|d| d.lock().ok())
+                            .map(|a| (a.app_id.clone(), a.title.clone()))
+                            .unwrap_or((None, None));
+                        tracing::warn!(
+                            ?app_id,
+                            ?title,
+                            ?geometry,
+                            corners = ?corners.0,
+                            "corner_radius: killing toplevel with radius_too_large - \
+                             client did not update its radius when acking a smaller configure"
+                        );
+                    }
+                }
                 obj.post_error(
                     cosmic_corner_radius_toplevel_v1::Error::RadiusTooLarge as u32,
                     format!("{obj:?} corner radius too large"),
