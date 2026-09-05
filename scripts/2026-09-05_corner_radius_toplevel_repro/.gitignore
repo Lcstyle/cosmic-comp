@@ -1,0 +1,3 @@
+target/
+*.log
+comp-with-guard

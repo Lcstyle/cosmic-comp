@@ -1,0 +1,17 @@
+[package]
+name = "corner-radius-toplevel-repro"
+version = "0.1.0"
+edition = "2021"
+
+# Standalone workspace so this is not pulled into cosmic-comp's own build.
+[workspace]
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols", rev = "160b086", default-features = false, features = [
+    "client",
+] }
+
+[patch."https://github.com/pop-os/cosmic-protocols"]
+cosmic-protocols = { git = "https://github.com/pop-os//cosmic-protocols", branch = "main" }
