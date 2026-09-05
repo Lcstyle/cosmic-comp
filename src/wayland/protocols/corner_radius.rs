@@ -611,22 +611,10 @@ where
 
 fn xdg_radius_hook<D: 'static>(_state: &mut D, _dh: &DisplayHandle, surface: &WlSurface) {
     with_states(surface, |surface_data| {
-        let (corners, previous) = {
-            let mut cache = surface_data.cached_state.get::<CacheableCorners>();
-            (*cache.pending(), *cache.current())
-        };
-
-        // The protocol raises radius_too_large in response to `set_radius`, but this
-        // is a pre-commit hook, so it runs again on every later commit. Without this
-        // check a window that is merely resized smaller - still carrying a radius the
-        // client legally set while it was larger - takes a *fatal* protocol error on
-        // every single commit. That is not a client protocol violation, and at a few
-        // hundred commits a second it wedges the client and floods the journal. Only
-        // judge the radius on the commit where the client actually changes it.
-        if corners == previous {
-            return;
-        }
-
+        let corners = *surface_data
+            .cached_state
+            .get::<CacheableCorners>()
+            .pending();
         if surface_data
             .cached_state
             .get::<SurfaceCachedState>()
@@ -763,7 +751,7 @@ pub struct CornerRadiusInternal {
     pub padding: Option<Padding>,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone)]
 pub struct Corners {
     pub top_left: u32,
     pub top_right: u32,
@@ -779,7 +767,7 @@ pub struct Padding {
     pub left: i32,
 }
 
-#[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Default, Debug, Copy, Clone)]
 pub struct CacheableCorners(pub Option<Corners>);
 
 impl Cacheable for CacheableCorners {
