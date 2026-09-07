@@ -760,7 +760,22 @@ impl SurfaceThreadState {
         // surface, where there is nothing to repair and the rest of the state
         // is not built yet. Forcing a redraw there renders before the seat
         // exists and panics the surface thread, so only repair a real resume.
-        if std::mem::take(&mut self.suspended) {
+        // TEMPORARY INSTRUMENTATION (2026-09-07). We cannot tell from the journal
+        // whether the post-suspend repair actually fires, so log BOTH outcomes. warn!
+        // deliberately: this compositor emits no INFO at its default level, so info!
+        // would be invisible. Remove once the resume question is settled.
+        let repairing = std::mem::take(&mut self.suspended);
+        tracing::warn!(
+            output = ?self.output.name(),
+            repairing,
+            "resume: {}",
+            if repairing {
+                "post-suspend, resetting buffer ages and forcing a redraw"
+            } else {
+                "NOT repairing - surface was never marked suspended (initial hand-off, or suspend() did not run)"
+            }
+        );
+        if repairing {
             // The buffer contents did not survive suspend, but the damage
             // tracker still believes it knows what is in each buffer, so it
             // would repaint only the damaged regions and leave whatever came
