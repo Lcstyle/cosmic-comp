@@ -786,7 +786,17 @@ impl SurfaceThreadState {
             // then force a redraw so it happens now rather than whenever the
             // next damage event arrives.
             if let Some(compositor) = self.compositor.as_mut() {
-                compositor.reset_buffers();
+                // reset_buffer_ages(), NOT reset_buffers(). smithay documents them
+                // differently and only one matches the intent here:
+                //   reset_buffers()     "Remove all internally cached buffers."
+                //   reset_buffer_ages() "discard all damage information and force a
+                //                        full redraw for the next frame."
+                // We want the damage history gone. The original code called the
+                // former, which throws the buffers away without clearing the damage
+                // tracker's belief about what is on screen - so the compositor still
+                // skipped regions it thought were current, and pre-suspend content
+                // survived in them.
+                compositor.with_compositor(|c| c.reset_buffer_ages());
             }
             self.queue_redraw(true);
         }
