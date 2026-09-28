@@ -185,3 +185,56 @@ half-done adaptation (the `has_selection` parameter committed at the start of th
 ## Not done
 Release builds and deployment. Nothing has been deployed; the running compositor is still `4abffdc2`
 on the 1.7.0 base, and `/root` holds the rollback binaries.
+
+---
+
+# Option A executed — cosmic-term and cosmic-edit, 2026-09-28
+
+The open question ("can the new `MenuItem` still show keybinding hints?") is **answered yes**:
+`libcosmic/src/widget/menu/menu_tree.rs` takes `key_binds: &HashMap<KeyBind, A>` and looks each
+action up to render the shortcut. That was the only suspected regression, and it does not exist.
+
+Both apps now use `widget::context_menu`. Full stack, all nine repos on epoch-1.9.0, all compiling:
+
+| Repo | branch | fork commits |
+|---|---|---|
+| libcosmic | unified-1.9.0-uplift | 14 |
+| cosmic-comp | epoch-1.9.0-parity | 32 |
+| cosmic-panel | epoch-1.9.0-parity | 2 |
+| cosmic-applets | epoch-1.9.0-parity | 4 |
+| cosmic-files | desktop-show-on-display-1.9.0 | 1 |
+| cosmic-term | integrated-features-1.9.0 | 36 |
+| cosmic-edit | feature/integrated-enhancements-1.9.0 | 88 |
+| cosmic-settings | rebased-clean-1.9.0 | 3 |
+| cosmic-session | master-1.9.0 | 1 |
+
+## What was kept, dropped and gained
+
+**Kept, all of it.** Terminal: pin/unpin (now a `MenuItem::CheckBox`), move-to-new-window and
+move-to-main-window, the fork's menu *ordering* rather than upstream's, and every multi-window
+lookup (`tab_model_for_entity`, `tab_model_for_pane`, `for_each_terminal`, `terminal_for_entity`,
+`set_pane_focus`), the `extra_windows` map and the extra-window render path. Editor: `list-matches`,
+the markdown view modes, the JSON banner, `on_edit`, the JSON-tree cursor-move hook, line numbers and
+the fold gutter.
+
+**Dropped, because the widget now does it.** The six-field `context_menu_popup` tuple and its
+initialiser; ~50 lines of hand-built `SctkPopupSettings` / `SctkPositioner`; the `destroy_popup`
+teardown; `MenuState.position` / `local_position`; both `widget::popover` wrappers. Upstream's own
+duplicate render path in the editor was also removed, leaving `build_editor` as the single one.
+
+**Gained.** Upstream's fix: closing a context menu now clears `active_regex_match` and sets
+`needs_update`, so a stale link highlight no longer lingers.
+
+## Call sites converted
+- cosmic-edit `build_editor` (used by every markdown view-mode arm)
+- cosmic-term main window (`view` tab column)
+- cosmic-term **extra windows** (`render_extra_window`) — no upstream counterpart, found only by the
+  compiler after the merge resolved
+
+## Note
+The editor's JSON tree pane was *already* using `widget::context_menu` with the same deferred-items
+pattern, so this change makes the two paths consistent rather than introducing a new one.
+
+## Still not done
+Release builds and deployment. Nothing deployed; the running compositor is still `4abffdc2` on the
+1.7.0 base, rollbacks in `/root`.
