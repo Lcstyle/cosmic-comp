@@ -238,3 +238,44 @@ pattern, so this change makes the two paths consistent rather than introducing a
 ## Still not done
 Release builds and deployment. Nothing deployed; the running compositor is still `4abffdc2` on the
 1.7.0 base, rollbacks in `/root`.
+
+---
+
+# Deployed 2026-09-28 09:46
+
+Built release (thin LTO) and installed to `/usr/local/bin`, which precedes `/usr/bin` in the session
+PATH. The Fedora 1.8.0 RPMs in `/usr/bin` are untouched and remain the fallback (`rpm -Va` reports
+zero modified files). All nine binaries are mode 755 and labelled `bin_t`.
+
+| binary | md5 | note |
+|---|---|---|
+| cosmic-comp | ea832634 | replaces 4abffdc2 |
+| cosmic-panel-1.9.0 | eea66253 | wrapper repointed from cosmic-panel-1.7.0 |
+| cosmic-applets | 60170357 | multi-call; 15 symlinks unchanged |
+| cosmic-files | a573692d | |
+| cosmic-files-applet | 60085cd4 | separate workspace package |
+| cosmic-term | 4564db88 | |
+| cosmic-edit | a00e2940 | |
+| cosmic-settings | 3a828955 | **new** — no longer adaptation-only, carries the primary-display toggle |
+| cosmic-session | 6c8e875f | **new** — carries the 5 s restart throttle |
+
+Rollbacks: `/root/cosmic-1.7.0-rollback-20260928/` (8 previous binaries incl. the old wrapper).
+
+## Two things the root `cargo build --release` missed
+
+`cosmic-files` is a three-package workspace and only the main package is a default member, so
+`cosmic-files-applet` (and `cosmic-files-thumbnailer`, not deployed here or before) needed
+`--package`. That matters beyond packaging: the applet build is the only one that compiles the code
+behind `desktop-applet`, and it caught a real API break the default build could not see —
+`create_desktop_surface` still used `cosmic::action::cosmic(cosmic::app::Action::Surface(..))`, which
+libcosmic has flattened to `cosmic::Action::Surface(..)`. Fixed in `2c6af94`. Any future sync should
+build that package explicitly or the fork ships a desktop-icons path that cannot compile.
+
+## Takes effect at next login
+The running compositor is still `4abffdc2` from 08:03. Log out and back in for the 1.9.0 stack.
+
+## Unrelated, noticed and not touched
+`/usr/local/bin/cosmic-greeter-start` still exports `WAYLAND_DEBUG=1` and redirects to
+`/tmp/cosmic-greeter-debug.log`, now 4.5 MB. It looks like a leftover from an earlier debugging
+session. Left alone deliberately: it sits in the login path and should not change in the same move as
+a compositor swap.
