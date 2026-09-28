@@ -101,3 +101,87 @@ keeps the base stable while the two open kms defects are still being worked.
 - DRM-master/input handover failure on VT return. Ours to fix.
 - The instrumentation currently in `4abffdc2` (gated `reset_buffer_ages` + resume logging) is among
   the 30 fork commits and must survive the replay, or be deliberately retired.
+
+---
+
+# Outcome — full-stack execution, 2026-09-28
+
+Dependency order turned out to be three levels deep, not two: **iced fork → libcosmic → consumers**.
+libcosmic at epoch-1.9.0 pins iced `0968a10f`, which our iced fork was 21 commits behind, so the
+libcosmic rebase stalled on an unrelated-histories submodule conflict until iced went first.
+
+Target chosen: **`08a09e3`**, the newest libcosmic rev any epoch-1.9.0 consumer pins (term/edit/files).
+It is an ancestor of upstream master and >= every other consumer pin, so one target satisfies all of
+them without taking two days of unvetted master tip.
+
+## Done and compiling
+
+| Repo | branch | base | fork commits | build |
+|---|---|---|---|---|
+| iced (submodule) | unified-1.9.0-uplift | 0968a10f | 7 (was 7) | via libcosmic |
+| libcosmic | unified-1.9.0-uplift | 08a09e3 | 14 (was 15) | ✓ |
+| cosmic-comp | epoch-1.9.0-parity | epoch-1.9.0 | 30 (was 31) | ✓ |
+| cosmic-panel | epoch-1.9.0-parity | epoch-1.9.0 | 2 | ✓ |
+| cosmic-applets | epoch-1.9.0-parity | epoch-1.9.0 | 4 | ✓ |
+| cosmic-files | desktop-show-on-display-1.9.0 | epoch-1.9.0 | 1 | ✓ |
+| cosmic-settings | rebased-clean-1.9.0 | epoch-1.9.0 | 3 | ✓ (was 45 behind since 1.4.0) |
+| cosmic-session | master-1.9.0 | epoch-1.9.0 | 1 | ✓ (was 18 behind since March) |
+
+Backup branches `backup-*-20260928` exist in every repo touched.
+
+### Commits retired as upstream-absorbed
+- libcosmic `42918997b` context_menu None-guard — upstream's Live-context-menu rework contains the
+  identical guard plus roots/reshape tracking.
+- cosmic-comp `ff993ac2` and `c77600f6` — both were literal cherry-picks of upstream `9fe22c86` /
+  `86919566`, now in epoch-1.9.0. Detected automatically by matching the "cherry picked from commit"
+  trailer against epoch-1.9.0 ancestry.
+
+### Conflicts that needed judgement
+- **libcosmic `segmented_button/widget.rs`** — kept upstream's generic `surface::Action<Message>` and
+  our `on_empty_double_click`; kept upstream's hover redraw *and* our tooltip-delay redraw as two
+  independent blocks.
+- **cosmic-comp `stack/tab.rs`** — kept our `iced_core` import migration, added `touch` to it because
+  upstream's new Touch event arms need it.
+- **cosmic-comp `Cargo.toml`** — took epoch-1.9.0's smithay `e3d461a` + smithay-egui, kept our
+  `cosmic-text` path patch.
+- **cosmic-comp `focus/mod.rs` + `state.rs`** — smithay `e3d461a` changed `MotionEvent.time` from a
+  millis integer to `InputTime`, so our captured-millis version could not typecheck; took upstream's
+  `InputTime::now()` and deleted the dead bindings. Kept **both** upstream's `session_lock_layer_state`
+  and our `pending_pointer_focus_update`. Same API drift fixed at `src/backend/mod.rs:88`.
+- **cosmic-files `app.rs`** — kept our `create_desktop_surface()` refactor; it already carries
+  upstream's newer surface fields including `input_zone`.
+
+### Known cosmetic leftover
+cosmic-comp still carries the `ae760b3b` / `2e008041` add-then-revert corner-radius pair. They cancel
+out, so they are harmless; a filtered `rebase -i` would remove them if the history matters.
+
+## Parked, and why — cosmic-term and cosmic-edit
+
+Both are clean and untouched on their 1.7.0 branches. Rebase is the wrong tool for them (conflicts at
+commit 1 of 29 and 1 of 77); a merge collapses each to **3 conflicted files**, which is the right
+shape and matches the memory note "upstream sync = merge-not-rebase for cosmic-edit".
+
+The blocker is not mechanical. **Upstream 1.9.0 replaced the terminal/editor context menu
+architecture.** It now uses libcosmic's native `widget::context_menu` returning
+`Vec<widget::menu::Tree<Message>>` built from `MenuItem` enums, with `item_width`, `on_close`,
+`on_surface_action` and `window_id`. Our forks build the old `widget::popover` + hand-rolled `Element`
+path and have grown features on top of it:
+
+- multi-window lookups (`tab_model_for_entity`, `tab_model_for_pane`, `for_each_terminal`) where
+  upstream uses single-window `pane_model.active()`
+- real Wayland popups (`SctkPopupSettings`, `app_popup`, `destroy_popup`) with `context_menu_popup`
+  state carrying `(window_id, pane, entity, link, id, point)`
+- a pin/unpin toggle and link-aware menu items
+
+Upstream also added behaviour worth absorbing: clearing `active_regex_match` and setting
+`needs_update` when a context menu closes.
+
+So this is a **feature port onto a rewritten API**, not a conflict resolution, and it needs a decision
+first: are the fork's popover-based context menu and pin/unpin still wanted now that libcosmic
+provides a native context menu with popup handling built in? Porting blind risks reimplementing
+something the new widget already does. cosmic-edit is in the same position, and already carries a
+half-done adaptation (the `has_selection` parameter committed at the start of this session).
+
+## Not done
+Release builds and deployment. Nothing has been deployed; the running compositor is still `4abffdc2`
+on the 1.7.0 base, and `/root` holds the rollback binaries.
