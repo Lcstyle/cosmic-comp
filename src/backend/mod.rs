@@ -10,6 +10,7 @@ use cosmic_settings_daemon_config::greeter;
 use smithay::input::pointer::MotionEvent;
 use smithay::reexports::{calloop::EventLoop, wayland_server::DisplayHandle};
 use smithay::utils::SERIAL_COUNTER;
+use smithay::backend::input::InputTime;
 use tracing::{info, warn};
 
 pub mod render;
@@ -84,7 +85,7 @@ pub fn init_backend_auto(
                 &MotionEvent {
                     location: center.to_f64().as_logical(),
                     serial: SERIAL_COUNTER.next_serial(),
-                    time: 0,
+                    time: InputTime::now(),
                 },
             );
             pointer.frame(state);
