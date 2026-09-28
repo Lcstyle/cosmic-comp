@@ -1,0 +1,1323 @@
+2026-07-27 15:59:24 A rev=744cd64a md5=86669a404c9cfece6e3fdc51a531fee2 verdict=CRASH panics=25 (retro-entry)
+2026-07-27 16:05:50 S1 rev=tip-neutered md5=201411c115a2aeb9c1a038d828680954 verdict=CLEAN panics=0
+2026-07-27 16:08:37 FINAL rev=tip+async-fix md5=625582fd7ff7c6495eec311b2e9831ed verdict=CLEAN panics=0
+--- EXPERIMENT SCOREBOARD (no fork commits in either subject) ---
+2026-07-27 16:13-16:16 TEST1 pure-master (9229fad9) VT-SWITCH: FAIL — no render pause while masterless (~12k submit errors), GL sync-object state corrupted on master re-acquire, output corrupted across all monitors (user-confirmed). Same terrain as open upstream #2636. Sleep test NOT run (degraded subject).
+2026-07-27 16:2x TEST2 stock-1.4.0 (d3677a5f) VT-SWITCH: FAIL — same corruption as master (user-confirmed, all monitors). VT-switch corruption is therefore INVARIANT across stock/master => environment-layer defect (NVIDIA 580/Pascal/4-head DRM handoff class, #2578/#2636 family), NOT a master regression, NOT fork-related. Excluded from sleep-experiment scope.
+2026-07-27 16:3x TEST3 epoch-1.4.0+fork (4ba024b1) VT-SWITCH: PASS — no corruption (user-confirmed). FALSIFIES the invariance/substrate claim above: the defect is NOT environment-invariant; the fork's 15 commits contain the cure. Leading mechanism: the suite's resume-path work (0d9f6a8c reset_buffers+full-damage redraw, c673bacd/9f81ba7a callback delivery) runs in SurfaceThreadState::resume(), which fires at VT-return as well as S3-resume — the February S3 campaign generalizes to all display-handoff returns. Upstream's b5a1a6d3 context-recreation demonstrably does NOT cover this on Pascal/4-head. Suite supersession question ANSWERED: not superseded — superior. Upstream-PR candidate after mechanism isolation (which commit(s), via subtractive VT-test rounds).
+2026-07-27 16:4x TEST4 master+fork+asyncfix (625582fd) VT-SWITCH: FAIL — corruption (user-confirmed). 2x2 matrix complete: suite cures VT-return on 1.4.0 base ONLY. Master base defeats the cure: either the 6-commit delta interacts destructively with the suite's resume() protection, or the rebase drifted the suite's landing. Daily driver decision: epoch-1.4.0+fork (4ba024b1) remains deployed; master migration benched pending mechanism. Next: git range-diff to detect per-commit drift across the rebase.
+2026-07-27 17:0x TEST5 staged: epoch-fork-segv-cherries (0ed7d3e5) = 1.4.0+fork + {53a8d0be join-threads, 24d29008 modeset-skip w/ semantic resolution keeping 1.4.0 cleanup loop}. Awaiting user VT-switch verdict at next login.
+2026-08-02 17:4x INCIDENT (corrected by user testimony): S3 resume at ~17:41 → post-resume udev storm → output-config reset failures + xwayland-primary output unknown → surface threads wedged (alive-but-black; a24b4e55 timeout prevented hard deadlock, logged 5s-loop) → user VT-switched (masterless spam) → recovery via greeter restart. Binary: known-good 4ba024b1 (ran Jul 27→Aug 2; TEST5 cherry never exercised — overwritten during recovery). Second bad wake in ~14 suspends (Jul 27 SEGV, Aug 2 wedge). Mechanism matches 24d29008's target (udev-fired modeset interfering with render threads) → cherry build now directly indicated. Hooks STILL silent through today's resume (9+ suspends, zero logs) — /usr/lib discriminator armed.
+2026-08-05 CPU-BURN ARCHAEOLOGY: ~10% flat main-thread burn = per-tick refresh() walk (toplevel x client-output Weak::upgrade/ObjectMap scans) x tick rate. EXCLUDED by evidence: leak (flat avg=instant), smithay weak-handle tax as new (d476d90=Aug 2024, in old pin), walk/call-site changes 1.0.16->1.4.0 (byte-identical), 1.5.0 fix (none; 1.5.0 = the VT-switch-failing master), fork commits (absent from profile). SURVIVORS: 1.4 emergent tick-rate/damage behavior vs never-noticed-before. DISCRIMINATOR: A/B binary built from pre-1.0.16-rebase-2026-06-28 parked at comp-june28-base-ab-test — run 10min at a user-chosen login, compare comp %CPU under same population. Greeter comp (static scene) idles ~0% => loop parks when nothing animates; ~340 timer-arms/s ~ sum of output refresh rates during burn.
+
+=== 2026-08-05 CPU-BURN INVESTIGATION (13:05-14:30) — RESOLVED ===
+Symptom: comp main thread pinned at 46.6-50.9% of a core since ~09:25-11:24; measured
+series 46.6/49.3/47.4/47.6/50.9/48.0/49.1/48.7 across nine subtraction experiments.
+Falsified in order: media pause, system-monitor close, invidious tab close, RDD decoder
+kill, librewolf kill (client req rate 225/s -> 65/s, burn unchanged), dnf-1.5.0 binary
+skew (deleted-inode census: nothing 1.5.0 was running), panel SIGSTOP 30s (49.1% —
+KEY: freeze preserves comp-side client state), all-terms+tradingview+chromium SIGSTOP
+(48.7%). Conclusion: driver was comp-internal state, not client behavior.
+Mechanism (measured): main loop ~200-270 wakeups/s (43/s DRM events + ~74/s surface-
+thread eventfd pings, only ~5 real flips/s) x ~1.9ms refresh walk per tick (perf:
+object_info 28.3 + get_object_data_any 27.5 + ObjectMap::find 18.1 + object_info 10.3
++ Weak<WlSurface>::upgrade 6.8 = the accretion disease, /root/comp-cpu3.perf).
+Code path: surface/mod.rs on_vblank:913 + on_estimated_vblank:940 requeue while
+animations_going() || pending frame state — frame clocks never disarmed.
+Latch owner: cosmic-panel gen-6 (born 09:25:08 during gen-5's EMFILE death — journal:
+"Error marshalling request for wp_linux_drm_syncobj_manager_v1.import_timeline: Too
+many open files" — broken explicit-sync handshake from birth). Comp-side pending state
+for its surface(s) never resolved; SIGSTOP couldn't clear it, client death did.
+Cure observed: gen-6 died 14:22-14:23 (997/1024 fds, EGL_BAD_MATCH dma-buf-export
+storm = fd exhaustion endgame), gen-7 spawned 14:23:15 -> burn 12.1% within minutes.
+PANEL FD LEAK (chronic, upstream-facing): each generation leaks ~2.7 fds/min, dies
+~5h later at ~1024 (resume re-buffering spikes accelerate; explains the 6-generation
+resume-correlated cadence Aug 2-5). Gen-7 IS Fedora 1.5.0 (post-dnf binary, 285 fds
+at birth) — watch its fd slope; also first 1.5.0-client-vs-1.4.0-fork-comp pairing.
+Remaining fork work: dirty-gate the refresh walks (latch would then cost ~5% not 50%);
+consider timeout guard on never-resolving pending sync state. Per standing rule: no
+upstream tickets from fork evidence; panel leak needs clean-stack repro first.
+
+=== 2026-08-12 CHROMIUM FULLSCREEN SELF-REVERT — ROOT-CAUSED + FIXED ===
+Symptom: Chromium-151-family element-fullscreen (dblclick video) reverts to windowed
+after EXACTLY 1502ms (twice, same delta). Window-fullscreen at launch unaffected.
+Trigger: ungoogled-chromium 150->151 (dnf 272, Aug 5). NOT the TEST5 cherry binary,
+NOT the fork: upstream cluster #2677/#2685/#2694/#2712/#2714 (all open, since Jul 30,
+all distros; #2694 reproduced on stock nested comp).
+Evidence (WAYLAND_DEBUG harness, ~/.cache/fs-trace, isolated profile vs LIVE comp):
+set_fullscreen -> comp configures 3840x1600 in 2ms, client acks, creates ESC-bubble
+subsurface, NO further comp toplevel events, then client destroys bubble + sends
+unset_fullscreen at +1502ms. Presentation feedback: pre-FS 86 presented/0 discarded;
+during FS 0 presented/40+ discarded. Chromium 151 watchdog: no presented frames in
+1.5s of fullscreen => assume invisible => self-revert. (Refutes #2694's intermediate-
+configure theory, confirms #2677's discarded-feedback observation.)
+Root cause (fork AND upstream master, verified both): Shell::take_presentation_feedback
+walks active.mapped() + override-redirect + layer surfaces only. Fullscreen windows
+live in Workspace::fullscreen, sticky in set.sticky_layer — never taken => smithay
+discards prior feedback on every commit. update_primary_output DOES walk both (the
+asymmetry proof; also why frame callbacks still flowed).
+Fix: 23f9e140 on epoch-fork-segv-cherries — feedback walk now matches update walk
+(fullscreen + sticky). Binary 27c536ea staged to /usr/local/bin; ACTIVATES AT NEXT
+LOGIN (session comp on deleted inode 0ed7d3e5 until then). Note: relogin also makes
+this the first live test carrying BOTH the TEST5 cherries and this fix.
+Verify after relogin: rerun ~/.cache/fs-trace harness — expect presented>0 during FS
+and no unset_fullscreen; user dblclick youtube video stays fullscreen.
+UPSTREAM: prime PR candidate (fixes 5-ticket cluster on master; hole identical there).
+Per standing rule, PR from a clean master branch after fork verification passes.
+
+=== 2026-08-12 UI SLOWNESS = LATCH RECURRENCE #2 — CONFIRMED + CLEARED ===
+18:3x user reports UI slowness. comp 42.9% @ 502 wakeups/s (double Aug 5's 250/s).
+Trigger identical: panel gen-4 EMFILE death 12:01:08 (13 EGL/EMFILE lines, applets
+code-137), gen-5 born into wreckage -> latch. Gen-5 already 886/1024 fds at diagnosis
+(~1h from own death). GPU healthy, zram swap-in negligible — exonerated.
+Cure: single pkill cosmic-panel (backoff 96ms, restart 5->6) at 18:41.
+Recovery: 42.9 -> 15.8 -> 13.2% settled; panel fresh at 279 fds.
+Pattern now established: EVERY panel EMFILE death risks re-latching comp; ~5-7h cycle
+on this leak rate. Durable relief = LimitNOFILE drop-in (greetd) at next login +
+eventually the dirty-gate fork commit. Slowness mechanism at 500/s: input/dispatch
+queues behind ~2ms walk nearly every 2ms on comp main thread.
+
+=== 2026-08-12 FD-LEAK ROOT CAUSE CLOSED-OUT + PATH-LEVEL FIX DEPLOYED ===
+Local evidence: idle panel leaks NOTHING (sync_file 23->23 over 100s) — leak is
+swap-gated, matching egl-wayland#196 (1 fd per eglSwapBuffers after dmabuf-EGLImage
+sampling). Local ioctl fingerprint: 218 calls of type 'd' nr 0x55 = 0xc0186455, the
+exact private nvidia-drm allocator from #196 (perf mislabels it DRM_I915_GEM_PIN).
+Upstream state: allocation inside CLOSED libnvidia-eglcore (unpatchable); no repro
+program, no PR, no NVIDIA response, no known-fixed driver; GTX 1080/1080 Ti on 580.x
+explicitly in affected population. egl-wayland PR#195 (open) fixes a DIFFERENT
+smaller leak (dmabuf-feedback fds, open-source side) — rebuild candidate only if
+census shows that category growing.
+Fix deployed: /usr/local/bin/cosmic-panel wrapper (PATH-shadows /usr/bin; cosmic-
+session resolves via PATH, verified) exports __NV_DISABLE_EXPLICIT_SYNC=1 -> #196-
+confirmed complete leak elimination via implicit-sync fallback. Scoped to panel +
+applets (inherit env); comp/session unaffected. Activated 18:52 (gen born through
+wrapper, env verified in panel+applet, 3 sync_files at birth vs 23 on prior gen).
+Mirrored to SystemReference scripts/usr-local-bin/.
+VERIFY: fd slope of this gen over active hours — prior gens ~2.3/min avg, death at
+~5-7h. Flat slope = leak cured = EMFILE deaths + comp latch recurrences end.
+Rollback: rm /usr/local/bin/cosmic-panel (+ sbin symlink alias) and bounce panel.
+
+=== 2026-08-13 30%+ RECURRENCE #3 — ROOT-CAUSED TO UPSTREAM-FIXED LEAK WE LACKED ===
+New session (first with 27c536ea + all-1.5.0 session components) at 34.7-37.4% RISING
+(~+3%/h) at only 141 wakeups/s => per-tick cost ~7.4ms (4x prior). Panel healthy (0
+deaths), so NOT the latch. Freeze-subtraction of ALL toplevel-info consumers
+(workspaces/launcher/app-library/app-list/panel/portal/osd): null — comp-internal.
+Uprobes: ToplevelInfoState::refresh 4.5/s but send_toplevel_to_client 1573/s = ~350
+pairs/refresh (unconditional walk, diff internal). Profile: Weak<WlSurface>::upgrade
+TRIPLED to 19.4% (object_info 21.4/17.4, find 14.6).
+ROOT CAUSE FOUND: upstream PR#2485 (merged Jun 18, IN epoch-1.4.0, ABSENT from our
+base): toplevel_management.rs set_rectangle PUSHED without retaining old entry —
+rectangles Vec<(Weak<WlSurface>,Rect)> grows per dock relayout forever; walking it
+= the Weak::upgrade storm. Matches "gradual slowdown in long-running sessions" +
+our +3%/h creep + why every profile since Aug 5 was lookup-dominated.
+CORRECTION (supersedes Aug 13 morning claim): epoch-fork-segv-cherries is based on
+epoch-1.0.9, NOT epoch-1.4.0 — the corner_radius symbol discriminator was invalid
+(cosmic_protocols CRATE symbols, not comp handler code). Aug 12 archaeology stood.
+=> 180 upstream commits incl. #2485 unabsorbed in the daily lineage; migration to
+rebased-epoch-1.4.0 (ae73a5c1) + fork-ports remains the structural fix.
+Fix: cherry-picked 616bbe05 as 4b77e391; binary 5b745cb1 staged to /usr/local/bin.
+ACTIVATES AT NEXT LOGIN. Expect: no burn creep; baseline ~8-13% regardless of
+session age/population. The Aug 5 'accretion disease' was substantially THIS leak.
+
+=== 2026-08-13 TRUE 1.4.0 MIGRATION STAGED ===
+Branch epoch-1.4.0-daily = rebased-epoch-1.4.0 (epoch-1.4.0 tag base, 6-commit sleep
+suite w/ 2 upstream-absorbed, QoL, unified-1.4.0 stack) + re-cherried 040fbb76 join-
+threads + 3de9845b modeset-skip (both clean; neither in 1.4.0 tag) + da7c602f
+fullscreen/sticky feedback fix REWRITTEN to base idiom (get_fullscreen_surfaces()
+iterator w/ alive+!ended filter, .surface accessor, 3-arg flags fn — textual cherry
+was semantically stale, compiler caught all 4). #2485 set_rectangle fix already in
+base. Side-fix: cosmic-text fork 87ca45644 ungated is_rope stub (folding work called
+feature-gated fn unconditionally — broke non-rope consumers).
+Binary 02720fd7 staged to /usr/local/bin. Fallbacks: /root/comp-1.0.9-lineage-
+5b745cb1 (yesterday's staged, never booted) + /root/comp-known-good-4ba024b1 (proven).
+NEXT LOGIN = first boot of the 1.4.0 lineage. Verify: greeter comes up, burn 8-13%
+flat (has #2485), fullscreen sticks (trace harness), VT round-trip, S3 cycle.
+If greeter fails: restore known-good per established procedure.
+
+=== 2026-08-13/14 FULL-STACK 1.5.0 PARITY — COMPLETE ===
+All custom builds at epoch-1.5.0 parity w/ Fedora RPMs, deployed to /usr/local/bin,
+ACTIVATE AT NEXT LOGIN alongside comp 440a90bb (VT-switch = the gating test):
+comp 440a90bb (epoch-1.5.0-parity) | term 47897bf4 (integrated-features-1.5.0, #87
+merge done) | edit 870c2d77 (already-1.5.0 branch) | files f37ee69f (lcstyle-
+integrated-1.5.0) | applets 50f20498 (master-1.5.0 multicall; agent parked mid-build,
+finished by hand) | notifications b2ef3496 (#169 fix, 1.5.0 base) | clipboard-mgr
+1c555ea9 (both shadow locations) | luxaflag da468346 | settings shadow RETIRED (RPM).
+Libraries: libcosmic+iced unified-1.4.0-uplift (pop-os master 2026-08-10, frosted
+client support) — pushed to GitHub w/ .gitmodules → Lcstyle/iced.
+JSON showcase shipped: cosmic-edit#607 + branches feature/json-structure-view (stock
+deps, public-verified), feature/json-folding (pins ONLY cosmic-text feature/line-
+visibility = 0.19.0 + additive hidden-flag/accessors, public-clone build verified
+43ef4189), screenshot on media branch. iced/libcosmic uplift pushes NOT referenced
+by the showcase (additive cosmic-text branch made them unnecessary).
+
+=== 2026-08-14 FIRST OVERNIGHT ON 1.5.0-PARITY — ALL CLEAN + #97 SOLVED ===
+S3 23:30:29 -> resume 08:37:07 (9h, the historically-fatal overnight profile).
+Comp 440a90bb SAME PID through the cycle; lock screens fine (user: "swimmingly");
+burn 13.2% vs 12.7 baseline (no latch). PANEL SURVIVED ITS FIRST RESUME EVER
+RECORDED: same PID, fds 272->272 flat across 9h — wrapper has ended both the leak
+and the resume-death cadence. Sleep-hook mystery SOLVED by the discriminator:
+/usr/lib/systemd/system-sleep executes, /etc/systemd/system-sleep never does on
+this build — production hooks relocated to /usr/lib (SystemReference updated).
+Remaining watches: VT-switch round-trip on 1.5.0 comp (still untested), frosted
+check on fork apps, WoL verify (#93).
+
+=== 2026-08-15 COSMIC-EDIT "SLOW SCROLL" = MISSING FRAME REQUEST (iced b87e660) ===
+Symptom: wheel/scrollbar scroll janky-to-dead in cosmic-edit; wheel inert until a
+click; rendering itself instant. User attributed it to a paste; the paste was innocent.
+Falsified by measurement: comp latch (2.6-7.1%, healthy), app background spin (0.1%
+idle), hot-exit autosave (0 backups today), FONT FALLBACK on the pasted box-drawing
+glyphs (bench vs deployed cosmic-text: 0.380ms/scroll-step pasted vs 0.367ms ASCII
+control = no difference), chronic texture-import errors (1-17/h since comp start,
+predate the symptom), and compositor input delivery.
+PROOF: WAYLAND_DEBUG probe instance received 792 wl_pointer.axis + 837 motion and
+emitted only 24 wl_surface.commit. Input arrives; the app does not paint. Hardware
+evdev correlation (read-only, never grabbed) caught 152 wheel events in one 5s slice
+against 0.4% CPU and 1.0KB written.
+ROOT CAUSE: iced b87e660ee (2026-08-04 "perf: do not redraw on mouse move events")
+deleted `needs_redraw = !no_window_events || !messages.is_empty()` leaving
+`= !messages.is_empty()` (libcosmic/iced unified-1.4.0-uplift, winit/src/lib.rs:1411).
+A frame is now scheduled ONLY by a published message or an explicit request_redraw.
+cosmic-edit's text_box scroll paths mutate the buffer then only shell.capture_event()
+=> zero frames; cosmic-edit had ZERO request_redraw call sites repo-wide. Clicks
+publish (on_context_menu / on_auto_scroll), which is why a click "unsticks" it.
+Same class as upstream's own follow-ups (iced 7918b2826 text widget, f5aa5a6f8
+pointer; libcosmic 030a7dbe0 selectable text, 1f8d87869 toggler hover) - each a widget
+patched after b87e660. text_box was never patched.
+FIX 5ad3e9b on feature/integrated-enhancements-1.5.0: forward cosmic-text's own redraw
+flag at the end of update() (`if editor.redraw() { shell.request_redraw() }`) - one
+site covering wheel, scrollbar drag, auto-scroll and keyboard paths. Binary ba9701c5
+deployed to /usr/local/bin; takes effect when cosmic-edit is restarted.
+WATCH: same bug class is likely in cosmic-term's terminal_box and any fork app whose
+widgets mutate view state without publishing - audit each for request_redraw == 0.
+
+=== 2026-09-02 POST-RESUME ARTIFACTS -> REPAINT-ON-RESUME + 1.7.0 REBASE ===
+Symptom: after S3 resume, static window/panel regions show colourful garbage;
+hovering an area heals it. User screenshots are the proof: panel labels
+("Workspaces"/"Applications") shredded while the clock and weather beside them are
+crisp - i.e. only surfaces that repaint on their own were correct.
+Falsified: driver suspend/resume (nvidia-suspend saved 2.2G VRAM, nvidia-resume
+clean, zero NVRM errors since resume), failed texture imports (exactly ONE
+"Failed to render texture" all day vs >=2 corrupt surfaces), multi-GPU mismatch
+(iGPU still disabled, single card1/renderD128), and the Aug Xid-154 crash class
+(no Xid events at all). Corruption IS in the composited output (user's own
+screenshots captured it), so not scanout.
+MECHANISM: client buffer contents do not survive S3 reliably on this driver; a
+client whose content has not changed has no reason to redraw (its pre-suspend
+buffer is assumed valid) and a frame callback only paces a client that already
+wants to draw. So garbage persists until some interaction makes the client
+repaint. Same family as the #2096 lock-surface case, but for ordinary surfaces.
+ALSO FOUND: RPM shell components went 1.6.0 on Aug 22 while our comp stayed
+1.5.0-based - 11 days of skew. Upstream 1.6.0 contains 58c018dd, upstream's own
+version of the fullscreen presentation-feedback fix we derived in August (#2683).
+DONE: rebased fork onto epoch-1.7.0 (branch epoch-1.7.0-parity, all 17 commits
+replayed; 3 conflicts: smithay rev bump + our cosmic-text patch, dmabuf import
+union, and our feedback commit vs upstream's - kept ours for the alive/ended
+filter and the sticky-layer walk upstream still lacks). Then 38dbf040 "kms: make
+clients repaint on resume" - sends a configure to every toplevel, fullscreen
+surface and layer surface at the end of resume_session.
+Binary 434cedb6 deployed to /usr/local/bin; ACTIVATES AT NEXT LOGIN. Fallback
+/root/comp-1.5.0-parity-440a90bb (the binary that has been running since Aug 30).
+VERIFY: next resume - static windows should come back clean with no hovering.
+
+=== 2026-09-02 DESKTOP ICONS "SHOW ON DISPLAY" + cosmic-files 1.7.0 REBASE ===
+Question: setting to show desktop icons only on the primary monitor? Answer: none
+existed - DesktopConfig (grid_spacing/icon_size/show_content/show_mounted_drives/
+show_trash) is byte-identical between our fork and upstream master, and cosmic-files
+creates a desktop layer surface unconditionally in OutputEvent::Created for every
+output. Upstream FR open since Oct 2024 (pop-os/cosmic-files#569, dup #1466), no impl.
+User pointed at the right precedent: the panel's "Show on display" dropdown, stored
+as CosmicPanelOuput { All, Active, Name(String) } - on disk literally Name("DP-1").
+DONE: rebased cosmic-files onto epoch-1.7.0 (branch lcstyle-integrated-1.7.0; 6 fork
+commits replayed; the open-with conflict needed a real merge because upstream added
+search_app_name to the same dialog our set_default extends - both kept; our old
+libcosmic-drift commit 3b21277 SKIPPED as upstream 1.7.0 adapted the same way and
+better, keeping .style(text_editor_class) where ours dropped it).
+Then 911b268 fixed the drift the newer base exposed (widget::horizontal_space ->
+widget::space::horizontal, Space::with_width -> space::horizontal().width(),
+checkbox(label, bool) -> checkbox(bool).label(), AbsoluteOffset fields now
+Option<f32>, MimeApp::is_default is a method taking &Mime).
+Then 8ec13b4 "desktop: add show on display": DesktopOutput { All, Name(String) } as a
+top-level config key desktop_output (kept out of DesktopConfig so its Copy derive and
+the 5 by-value uses in Location::Desktop stay untouched), plus a guard in
+OutputEvent::Created that skips surface creation and undoes the surface_ids/
+surface_names bookkeeping for non-selected outputs.
+Binary 5ddde7f3 deployed; config set to Name("DP-1"). Takes effect when the desktop
+instance restarts (next login). NOTE: config-file only - the dropdown lives in
+cosmic-settings, which we do not fork any more (shadow retired 2026-08-13).
+Also today: comp on epoch-1.7.0-parity (434cedb6) verified healthy after login -
+9.3% burn, no Xid, panel wrapper holding at 272 fds; the 1509 "Device is currently
+paused" errors were the greeter comp being torn down at handover, one second, done.
+Wrote theme key frosted_maximized_apps=false (Dark+Light) - the 1.6.0 components
+expect it and were erroring at every session start.
+
+=== 2026-09-02 (cont) TERM + EDIT TO 1.7.0; DESKTOP "SHOW ON DISPLAY" UI ===
+CORRECTION to the earlier entry: the "Desktop view options..." dialog is cosmic-files'
+OWN (right-click desktop -> Desktop view options), not cosmic-settings. So the setting
+does get a GUI without re-forking cosmic-settings - user spotted this.
+9070cb3 adds the dropdown to that dialog beside the Show on Desktop toggles: options
+are "All displays" + every known output. Needed new state: display_names
+(FxHashMap<WlOutput,String>, cfg-gated like its neighbours) populated in
+OutputEvent::Created BEFORE the skip guard, so a display that is excluded from the
+desktop is still listed and re-selectable; removed in OutputEvent::Removed. The
+dropdown is added via a cfg-gated `let show_on_desktop = show_on_desktop.add(..)`
+rebind because the dialog view itself is not feature-gated but the map is.
+Binary 42052e01 deployed.
+cosmic-term -> integrated-features-1.7.0 (merge b2b396a): ZERO source conflicts, only
+Cargo.lock. Built clean. Binary 3b5d6c1b deployed (rollback /root/cosmic-term-1.5.0-
+47897bf4).
+cosmic-edit -> feature/integrated-enhancements-1.7.0 (merge 113b2b0): conflicts in
+text_box.rs (upstream now sets editor.set_redraw(true) exactly where our fork sets
+content_edited - unioned; our on_cursor_move block kept), menu.rs + main.rs (upstream
+added a has_selection arg to context_menu; our show_pinned_sidebar/json_fold_active
+kept - unioned, order matched). Union initially duplicated a popover block because our
+fork moved it into a build_editor closure: dropped upstream's copy and threaded
+has_selection into ours. Our redraw fix (request_redraw in text_box update) SURVIVED
+the merge - verified present. Binary 91743df6 deployed (rollback /root/cosmic-edit-
+1.5.0-ba9701c5).
+STACK NOW: comp/term/edit/files all on epoch-1.7.0 + fork commits; RPM shell
+components 1.6.0 (no 1.7.0 in Fedora yet); libcosmic/iced unified-1.4.0-uplift.
+All new binaries take effect at next login.
+
+=== 2026-09-02 (cont) DISPLAY SELECTOR: BUGS FIXED, CLEAN BRANCH, #569 COMMENT ===
+User found two defects in the first cut, both mine:
+ (1) selecting "All displays" did nothing for already-connected outputs - the handler
+     called update_desktop(), which only refreshes EXISTING surfaces; it can neither
+     create one for a display being enabled nor destroy one for a display being
+     disabled, so the setting only took effect at the next hotplug. Fixed by
+     extracting create_desktop_surface() out of OutputEvent::Created (so hotplug and
+     settings build surfaces the same way) + apply_desktop_output() which walks the
+     known outputs and reconciles create/destroy/refresh. cfg-stub for non-wayland.
+ (2) label "Show on display" was ambiguous inside a section titled "Show on Desktop"
+     whose other rows name WHAT is shown -> renamed "Show desktop icons on".
+Local: 01d2298 on lcstyle-integrated-1.7.0; applet rebuilt+restarted live (no logout
+needed - cosmic-session respawns it; only the compositor needs a full logout).
+KEY FACT worth remembering: the desktop is drawn by cosmic-files-applet, a SEPARATE
+workspace member (cosmic-files-applet/Cargo.toml, features desktop+gvfs+wayland+
+desktop-applet) whose main() is 9 lines calling cosmic_files::desktop(). A root
+`cargo build --release` does NOT build it - must pass -p cosmic-files-applet. This is
+why deploying only /usr/local/bin/cosmic-files changed nothing on screen.
+UPSTREAM: curated branch desktop-show-on-display @ ec01a681 pushed to Lcstyle fork -
+ONE commit on the pristine epoch-1.7.0 tag, 3 files (+200/-60), fmt clean, no fork
+code, Cargo.toml untouched. Had to build it by hand: cherry-picking dragged in our
+folder-tree/OpenWith work and a cargo-fmt reflow of two unrelated upstream files
+(operation/recursive.rs, tab.rs) - reverted those.
+Posted as a CANDIDATE (not a PR) on #569:
+https://github.com/pop-os/cosmic-files/issues/569#issuecomment-5515298849
+Per their PR template ("AI authored or partially authored PRs may be closed without
+comment") the comment carries an explicit AI-assistance disclosure, and states plainly
+that this solves the recent "primary display only" ask, NOT the original per-display
+icon-layout request. #1466 is closed as a duplicate of #569, so not commented there.
+
+=== 2026-09-02 POST-RESUME ARTIFACTS: FIRST FIX FAILED, REAL CAUSE FOUND ===
+TEST WAS VALID: comp pid 658357 started 13:58:54 running 434cedb6 (1.7.0-parity +
+repaint-on-resume), survived suspend 19:06:52 -> resume 20:35:39 as the same PID.
+Corruption still appeared (Chrome, panel, dock). So the fix genuinely failed.
+WHY IT FAILED (two errors, both mine):
+ 1. CosmicSurface::send_configure() wraps smithay's send_pending_configure(), which
+    sends NOTHING when the pending state is unchanged - which is exactly the case
+    after a resume. It also returns None for X11 windows, so Chrome/XWayland could
+    never be reached. The block ran and was a no-op.
+ 2. Wrong layer entirely. The stale pixels are in the COMPOSITOR's own DRM swapchain
+    buffers, not in client buffers.
+REAL CAUSE: buffer contents do not survive S3, but the damage tracker still believes
+it knows each buffer's contents (buffer age still valid), so render_output repaints
+only damaged regions and leaves the garbage everywhere else. Anything that damages
+itself is correct - which is precisely the observed pattern (panel clock/weather
+crisp, static labels shredded; hovering heals a region). Swapchain has 2-3 buffers,
+so garbage cycles back until every buffer is fully repainted.
+PROOF IN CODE: SurfaceThreadState::resume() (surface/mod.rs:719) sets refresh
+interval, min refresh interval and frame flags, restores self.compositor - and
+nothing else. reset_buffers() existed but was called in exactly ONE place: the error
+arm of redraw() (line ~1447). Never on resume.
+REGRESSION HISTORY: our original 2096-suite commit 5c2d16e1 "reset KMS surface state
+on S3 resume" was DROPPED in the 1.4.0 rebase as superseded by upstream 9b89a1cc +
+b5a1a6d3 - but those recreate GRAPHICS CONTEXTS, they do not reset the DRM swapchain
+buffers. Coverage we used to have was lost there; I approved that drop.
+FIX 8d3a514d: reset_buffers() + queue_redraw(true) at the end of
+SurfaceThreadState::resume(); removed the ineffective configure block from
+kms/mod.rs (30 lines) rather than leaving dead code.
+Binary 1ffa7bb4 deployed; ACTIVATES AT NEXT LOGIN. Rollback
+/root/comp-1.7.0-parity-434cedb6 (the binary that just failed the test).
+VERIFY: log out/in, then sleep+resume. Expect all four outputs clean with no hovering.
+If SOME corruption remains, note whether it clears after a few seconds (would mean
+only part of the swapchain was refreshed) vs persists (different mechanism).
+
+=== 2026-09-02 21:22 INCIDENT: MY reset_buffers FIX BROKE THE DESKTOP (rolled back) ===
+Deployed 1ffa7bb4 (reset_buffers + queue_redraw(true) in SurfaceThreadState::resume).
+On logout the greeter never came up; CPU pegged. Cause: SurfaceThreadState::resume()
+is NOT only the S3 path - it also runs at compositor STARTUP when each output's
+surface thread is created. queue_redraw(true) then forced rendering before the seat
+existed -> 'No seat?' panic at src/shell/seats.rs:78
+(self.last_active.as_ref().expect("No seat?")) in surface-DP-2/DP-3 threads -> comp
+died -> cosmic-greeter.service crash-looped 6x in 16s -> start-limit-hit -> no
+desktop. Same race root-caused in July; our b16e529e hardening covered the then-known
+call sites, my change opened a new path to the same unguarded expect().
+RECOVERY: cp /root/comp-1.7.0-parity-434cedb6 -> /usr/local/bin/cosmic-comp;
+systemctl reset-failed + restart cosmic-greeter.service. Greeter up immediately,
+comp burn 0.0%. User confirmed desktop restored.
+LESSONS: (1) verify every caller of a function before adding work to it - "resume"
+did not mean what the name implied, exactly like send_configure() earlier the same
+night; (2) a bad compositor binary means NO DESKTOP, so it needs more scrutiny than a
+normal deploy, and a rollback path rehearsed before the logout.
+IF RETRIED: reset_buffers() only, no forced redraw, gated to a REAL S3 resume (not
+initial surface creation); and give last_active() the try_last_active() treatment the
+other sites got in July - that expect() is a landmine for anything rendering early.
+STATE: user back on 434cedb6 (1.7.0-parity), which still has the post-resume
+artifacting. The three candidate mechanisms remain undecided: comp swapchain damage,
+RendererSurfaceState texture cache (Feb doc line 941/945, the best-supported), or
+genuinely dead client buffers. Next step is DIAGNOSTICS per the Feb doc's Scenario
+A/B/C/D table, not another blind fix.
+
+=== 2026-09-03 GATED RESUME REPAINT (fe0dda4b) - deployed a64065d7 ===
+Redesign of the fix that broke the desktop last night. SurfaceThreadState gains
+`suspended: bool`; set in suspend(), consumed with mem::take in resume(). The
+reset_buffers() + queue_redraw(true) repair now runs ONLY when the flag was set.
+WHY THE GATE IS CORRECT (verified, not assumed): pause_session() in kms/mod.rs:517
+calls surface.suspend() on every surface for both S3 and VT-switch, so a real resume
+is always preceded by ThreadCommand::Suspend. surface.resume() at kms/mod.rs:1204 is
+the connector/device setup path shared by BOTH first-time surface creation and
+post-resume - which is exactly why the ungated version fired at startup and rendered
+before the seat existed.
+NOT BUNDLED: Cargo.lock was already dirty before this change (5 packages, git-dep
+re-resolve from the 1.7.0 work) - left uncommitted rather than folded into a fix
+commit. Also NOT bundled: the seats.rs:78 expect("No seat?") hardening, still
+outstanding and still a live landmine for anything that renders early.
+NEW EVIDENCE FROM USER: after resume, hovering the mouse over a corrupted area
+cleans it up. Two readings, and they point at different mechanisms:
+  (a) cursor movement damages that region -> compositor repaints it from the client's
+      EXISTING buffer and gets CORRECT pixels => sources are fine, the garbage was in
+      the compositor's own output/swapchain buffer => reset_buffers is the right fix.
+  (b) the client under the cursor gets pointer enter/motion, repaints, commits a NEW
+      buffer => the old cached texture was bad => Feb doc's RendererSurfaceState
+      theory.
+DISCRIMINATOR TO WATCH NEXT RESUME: does it clear in a PATCH that follows the cursor
+like a paintbrush (=> a, swapchain, this fix is right), or does the WHOLE window snap
+clean at once (=> b, texture cache, this fix will not be enough)? The paintbrush
+behaviour the user describes leans (a).
+EXPECTED IF FIX WORKS: no corruption at all on resume, no hovering needed.
+ROLLBACK IF THE DESKTOP FAILS: /root/comp-1.7.0-parity-434cedb6 -> /usr/local/bin/
+cosmic-comp; systemctl reset-failed cosmic-greeter; systemctl restart cosmic-greeter.
+
+=== 2026-09-03 SCREENSHOT PORTAL CRASH - ROOT CAUSED, ONE CASCADE NOT TWO BUGS ===
+Crash: /var/spool/abrt/ccpp-2026-09-03-10:02:27.660578-914323, pid 914323,
+xdg-desktop-portal-cosmic (RPM 1.6.0-2.fc44) SIGSEGV on printscreen.
+CORRECTION TO THE 2026-09-02 TRIAGE: I had filed the Sep-02 15:05 screenshot crash as
+the "corner_radius signature" and the others as separate "BrokenPipe teardown"
+crashes. Wrong - both dumps crash in the SAME place. core_backtrace crash thread is a
+single unsymbolised frame in libnvidia-glcore.so.580.173.02 in BOTH.
+EVIDENCED CAUSAL LADDER (journal, Sep 03 10:02:26-27):
+  1. portal creates a cosmic_corner_radius_layer_v1 for the screenshot overlay
+  2. cosmic-comp posts "Protocol error 1 on object cosmic_corner_radius_layer_v1@269"
+     (x7 at 10:02:26) - OUR side rejecting the request
+  3. a wayland protocol error is fatal -> compositor disconnects the client
+  4. portal's wgpu/GL context is orphaned mid-render; teardown segfaults inside
+     libnvidia-glcore -> status=11/SEGV at 10:02:27
+So the glcore segfault is the CONSEQUENCE, not the cause. The NVIDIA teardown bug
+(wgpu#8365, external: driver-bug) stays unfixed, but this fix makes it unreachable by
+this path.
+CORE FIX (cherry-picked, ff993ac2 = upstream 9fe22c86, PR #2788): layer_radius_hook
+validated the radius against bbox_from_surface_tree() - the rendered bbox - instead of
+the layer surface's acked configure size. A freshly created screenshot overlay has not
+acked a configure yet, so the bbox is empty and validation decides the radius exceeds
+the surface. Upstream now uses LayerSurfaceAttributes.last_acked size and returns
+early when there is no acked configure. Exactly our case.
+TRIPWIRE (free, already exists): "Protocol error 1 on object cosmic_corner_radius_
+layer_v1" is loud and greppable and precedes the crash by ~1s. If validation
+regresses, that line comes back before any core dump does.
+DEFENSE: none available on our side - the segfault is in a distro-packaged portal
+calling into NVIDIA's GL. Not our code to patch.
+ALSO IN THIS BUILD (separate commit 19d69f09, NOT bundled into the cherry-pick):
+seats.rs gains try_last_active(); redraw() and the post-render pointer-focus path no
+longer go through last_active()'s expect("No seat?"). That is the landmine that ate
+the desktop on 2026-09-02 - 86 callers repo-wide so the signature was left alone.
+DEPLOYED d614885f (= fe0dda4b gated resume + ff993ac2 corner radius + 19d69f09 seats).
+Rollback /root/comp-1.7.0-parity-434cedb6. NOT yet exercised - needs a logout.
+
+=== 2026-09-04 UPSTREAM: filed cosmic-comp#2821 (post-resume stale buffer age) ===
+VERIFIED FIX WORKS: session on d614885f, suspend 2026-09-03 22:46:11 -> resume
+2026-09-04 07:02:30 (8h15m) with apps open. Zero corruption. Also zero
+cosmic_corner_radius_layer_v1 protocol errors and zero portal core dumps since deploy.
+The clean resume also SETTLED the competing hypothesis: reset_buffers() touches only
+the compositor's own swapchain, never cached client textures. Had the Feb doc's
+RendererSurfaceState texture-cache theory been live, a full repaint would have
+faithfully composited garbage. It did not. Client buffers were fine; the swapchain
+held the stale content. That theory is retired for this symptom.
+NOT UNIQUE TO THIS HARDWARE - three independent prior reports:
+  cosmic-comp#1095 (2024-12-26, closed) "Artifacts after wake up from sleep ... It goes
+    away, when I move the mouse to the panel." <- identical paintbrush symptom
+  #1095 comment: NOT reproducible on an AMD APU (5700G/Vega); IS present on a
+    dedicated AMD GPU
+  cosmic-epoch#2049 (AMD RX 6700 XT) closed as an amdgpu VRAM-restore bug, fixed in
+    kernel 6.16
+Pattern across reporters: discrete GPU -> bug, integrated GPU -> no bug, vendor
+independent. Confirms the mechanism (iGPU framebuffers live in system RAM, which S3
+keeps powered, so the stale-age assumption happens to hold).
+GENERALIZES TO CURRENT EPOCHS: upstream master's resume() still ends at
+self.compositor = Some(compositor); its only reset_buffers() is in redraw()'s error
+arm (master line 1406). The gap is live in master, not a 1.7.0 artifact.
+THE ARGUMENT THAT WAS NEVER MADE UPSTREAM: both AMD reports were closed as *driver*
+bugs and nobody asked whether the compositor should be resilient. It should - the
+damage tracker trusting buffer contents across a power event is what turns a transient
+driver failure into persistent corruption that never self-heals. On NVIDIA there is no
+kernel fix coming; VRAM save/restore is best-effort by design.
+
+=== 2026-09-05 14:20 PANEL WEDGE — corner_radius TOPLEVEL path (sibling of the layer bug) ===
+SYMPTOM (user): "panel just crashed, not reappearing, cpu abnormally high".
+SIGNAL INTERROGATION CORRECTED THE REPORT: the panel had NOT crashed. pid 1079546 was
+alive in state R at 100% CPU, spinning, which is why it never rendered. No core dumps.
+Alongside it: cosmic-session 78%, systemd-journald 63% - one cascade, not three faults.
+SMOKING GUN: 39,999 lines in 3 minutes / 20,029 per minute of
+  "Protocol error 1 on object cosmic_corner_radius_toplevel_v1@1569"
+90,000 logged today. FIRST OCCURRENCE IN THE ENTIRE JOURNAL: Sep 05 14:20:21 - a
+genuinely new failure, not a recurrence.
+MY LAYER FIX HOLDS: zero cosmic_corner_radius_layer_v1 errors since the fixed comp
+started (Sep 3 22:44:50). The 4,828 earlier this boot all predate it; the last was the
+Sep 3 10:02:26 portal crash. ff993ac2 is doing its job.
+THIS IS THE SIBLING PATH upstream 9fe22c86 did NOT touch. Core is xdg_radius_hook at
+src/wayland/protocols/corner_radius.rs:609, which validates the pending corner radius
+against SurfaceCachedState.pending().geometry:
+    let half_min_dim = (geo.size.w.min(geo.size.h) / 2) as u32;
+    corners.* > half_min_dim  ->  post_error(RadiusTooLarge)   // = error 1
+Same shape as the layer bug: it validates against a size that is not the acked
+configure size, from a pre-commit hook, with no guard for "no meaningful size yet".
+Upstream's layer fix returns early when the client has not acked a configure; the
+toplevel path has no equivalent guard.
+UNVERIFIED (boundary honesty): WHY it fired at 14:20:21 - i.e. which geometry/radius
+values were in play - is NOT established. That state died with the panel restart. Do
+not present the degenerate-geometry explanation as confirmed.
+RECOVERY: kill 1079546; cosmic-session respawned it as 1380520. Journal rate went
+20,029/min -> 10 per 10s; panel 100% -> 0.5%; session and journald left the top list.
+COLLATERAL: journal now 4.1G after the flood.
+NOT FIXED. No code written - the trigger is unverified and the fix belongs behind the
+same gate as the layer one.
+
+--- 2026-09-05 NEARBY DEFECT (recorded separately, NOT fixed, NOT on the causal path) ---
+corner_radius protocol XML (cosmic-protocols, cosmic-corner-radius-unstable-v1.xml)
+says of toplevel set_radius: "If any value exceeds A QUARTER OF EITHER DIMENSION of the
+window geometry the radius_too_large protocol error is raised."
+The implementation at corner_radius.rs xdg_radius_hook uses:
+    let half_min_dim = (geo.size.w.min(geo.size.h) / 2) as u32;
+i.e. HALF of the MINIMUM dimension. The code is therefore MORE PERMISSIVE than the
+protocol - it errors less often than spec, not more - so it did NOT cause the 2026-09-05
+wedge. Deliberately left alone: tightening it to the spec's quarter rule would make the
+error fire MORE, which is the opposite of what this incident calls for, and bundling a
+behaviour change into a stability fix would muddy the diff. Worth raising upstream as a
+spec-vs-implementation mismatch in its own right.
+
+=== 2026-09-05 FIX for the toplevel wedge: ae760b3b, deployed 2ac2dde8 ===
+CORRECTED DIAGNOSIS - the layer-style fix would have been WRONG. The protocol XML says
+a toplevel's radius IS relative to window geometry, which is exactly what the code
+already used, so the reference was never the problem (unlike the layer case, where
+upstream switched from rendered bbox to acked configure size). Caught by reading the
+contract instead of pattern-matching off the previous fix.
+REAL CORE (L3, interface contract - WHERE and HOW OFTEN the check runs): the protocol
+defines radius_too_large as the response to the set_radius REQUEST. SetRadius (line
+~344) never validates - it only errors ToplevelDestroyed. All validation lives in
+xdg_radius_hook, a PRE-COMMIT hook, so it re-runs on every commit against pending
+geometry. Client legally sets a radius on a large window -> window is later resized
+smaller -> radius now exceeds the threshold through no fault of the client -> FATAL
+protocol error on every commit, ~333/s.
+This is the only account that explains all four observations: abrupt onset at 14:20:21,
+repetition at hundreds/sec rather than once, the panel spinning instead of exiting, and
+zero prior occurrences in the entire journal (needs the shrink-with-radius-set order).
+FIX: derive PartialEq/Eq on Corners + CacheableCorners; in xdg_radius_hook compare
+pending vs current corners and return early when unchanged. Only judge the radius on
+the commit where the client actually changes it. 3 edits, one file.
+NOT BUNDLED: the half-vs-quarter spec mismatch (see nearby-defect entry above).
+JOURNAL: rotated + vacuumed 4.1G -> 1.9G. Oldest retained Jul 26. Verified the Sep 2-3
+forensic history survived (4,828 layer-error lines still queryable) - that history has
+been load-bearing for this whole investigation.
+UNVERIFIED STILL: which client/window shrank at 14:20:21. The fix does not depend on
+knowing that - it corrects the contract violation either way - but the trigger was
+never reproduced, so this is NOT a verified-by-reproduction fix. Watch for recurrence.
+
+=== 2026-09-05 UPSTREAM-FIRST CHECK ON THE TOPLEVEL FIX — DO NOT REPORT ===
+Asked to verify before reporting. Result: reporting would re-litigate a settled decision.
+ALREADY REPORTED AND REJECTED: PR #2638 (author zyads, 2026-07-26) "fix(corner_radius):
+only error on radius values the client submitted" - the SAME fix and the SAME diagnosis
+I derived independently ("validated in a pre-commit hook, which runs on every commit ...
+a window resized smaller is killed ... tiling, maximising, snapping, a resize
+animation"). CLOSED UNMERGED 2026-07-27 by the author after maintainer Drakulix ruled:
+  "ack_configure is acknowledged on commit, so in the same commit the client can submit
+   a new radius. That is what acknowledging the new size brings."
+  "This is inline with other protocols and is why the atomic commit machinery exists."
+Upstream position: compositor is behaving AS DESIGNED; a client that fails to update its
+radius atomically with the configure ack is the buggy party.
+zyads' symptoms were ours verbatim: ~20,000 errors/minute, and "when it's killed the
+process doesn't exit, so cosmic-session never respawns it .. the panel and its applets
+stay alive and simply never render again until they're killed by hand."
+zyads then verified with WAYLAND_DEBUG that libcosmic DOES handle the normal path
+correctly - set_radius(12..) / ack_configure / set_radius(0,0,0,0). So the trigger is
+narrower than "any resize".
+Drakulix's correction, which points at our likely culprit: "Popups very much do use
+cosmic_corner_radius_toplevel_v1, even for layer-surfaces." => panel/applet POPUPS are
+in frame, not app windows.
+CODE PARITY VERIFIED: xdg_radius_hook is BYTE-IDENTICAL between our tree and
+origin/master; master still has only 2 RadiusTooLarge sites, both in hooks, none in
+SetRadius. So the diagnosis applies unmodified to current upstream - it is simply not
+considered a defect there.
+WE ARE BEHIND UPSTREAM ON THE LAYER HALF: master has 86919566 "fix: validate layer
+radius against the pending surface size" which we LACK. It supersedes the 9fe22c86 I
+cherry-picked as ff993ac2, computing the real pending surface size from viewport
+destination / buffer dimensions instead of last_acked. PR #2814 (revert of 9fe22c86,
+"the panel fix is taking a bit") was closed unmerged because 86919566 was the actual
+resolution. ACTION: cherry-pick 86919566 to stop carrying an outdated intermediate.
+PROBLEM WITH MY OWN PATCH ae760b3b: it is a deliberate divergence from an explicit
+upstream design decision, and worse, it returns early SILENTLY - the skill's
+"silent compensation" anti-pattern. It masks a real client defect and removes the only
+signal that points at it. Keep it only as a labelled local mitigation WITH a
+rate-limited log, or revert it and hunt the client. User's call - not changed yet.
+
+=== 2026-09-05 REVERTED MY DIVERGENCE, SYNCED TO UPSTREAM, INSTRUMENTED (caf4af5c) ===
+User's call, and the right one: do not carry a patch that diverges from an explicit
+upstream design decision; find the actual root cause instead.
+DOES 86919566 FIX OUR WEDGE? NO - verified, not assumed. It touches only imports and
+layer_radius_hook; zero contact with xdg_radius_hook. Our storm was TOPLEVEL. It is
+still worth having (it supersedes the 9fe22c86 I cherry-picked, computing the real
+pending surface size from viewport destination / buffer dimensions rather than
+last_acked) but it is the layer half.
+IS THE ROOT CAUSE STILL OPEN? The MECHANISM is fully evidenced and upstream agrees it
+is intended. What is unknown is WHICH CLIENT fails to re-set its radius when it acks a
+smaller configure - and on upstream's framing that client IS the root cause. Not yet
+identified.
+ACTIONS:
+  2e008041  Revert "corner-radius: only judge a toplevel's radius..."  (drop divergence)
+  c77600f6  cherry-pick 86919566, upstream's current layer fix
+  => src/wayland/protocols/corner_radius.rs is now BYTE-IDENTICAL to origin/master.
+  e45ec110  diagnostic only: log app_id/title/geometry/corners at the toplevel
+            radius_too_large site, rate limited to once per 10s (these fire hundreds
+            per second, so an unlimited log would amplify the storm it diagnoses).
+            Behaviour unchanged - the error is still posted.
+WHY THE DIAGNOSTIC IS NEEDED: the journal only ever attributes these to cosmic-session,
+which is just the shared stderr every session child inherits - zyads hit the same wall
+upstream and had to retract a wrong attribution to cosmic-panel because of it. app_id +
+title names the culprit directly.
+LEAD FROM UPSTREAM (Drakulix): "Popups very much do use cosmic_corner_radius_toplevel_v1,
+even for layer-surfaces" => panel/applet POPUPS are the prime suspect, not app windows.
+DEPLOYED caf4af5c. Rollback /root/comp-1.7.0-corner-seats-d614885f. Takes effect at next
+logout. EXPECT the wedge to be able to recur - that is deliberate; when it does, the
+journal will now name the client. Recovery is kill <cosmic-panel pid>, session respawns it.
+NOT REPORTED UPSTREAM, and should not be: PR #2638 already covered it and was closed.
+
+=== 2026-09-05 REPRODUCED OUT-OF-SESSION (17ce4a88) ===
+User asked for a reproducer that does NOT require reproducing in the live session.
+Built one: scripts/2026-09-05_corner_radius_toplevel_repro/ - a nested cosmic-comp
+(COSMIC_BACKEND=winit, its own wayland socket) plus a deliberately badly-behaved Wayland
+client. The live session is never a party to it; the fatal protocol error kills only the
+reproducer client.
+CLIENT SEQUENCE: map xdg_toplevel -> geometry 400x400 -> set_radius(20) [legal, half=200]
+-> shrink geometry to 30x30 WITHOUT re-setting the radius -> commit. The pre-commit hook
+re-validates 20 against half of 30 = 15 on a commit carrying no set_radius, and kills us.
+RESULT - the reproducer toggles on the root cause and nothing else:
+  caf4af5c (corner_radius.rs byte-identical to upstream master)  -> RED  (exit 0)
+  2ac2dde8 (same + the local guard ae760b3b, since reverted)     -> GREEN (exit 1)
+So the mechanism I described is now PROVEN, not merely reasoned - the earlier ledger
+caveat "NOT verified by reproduction" is retired.
+IT ALSO VALIDATES THE DIAGNOSTIC e45ec110, which was the point of that commit:
+  WARN corner_radius: killing toplevel with radius_too_large ...
+  app_id=Some("corner-radius-toplevel-repro") title=Some("corner radius toplevel repro")
+  geometry=Some(30x30) corners=Some(Corners{20,20,20,20})
+When the real culprit trips it, the journal will name it instead of saying
+"cosmic-session" - which is only the shared stderr every session child inherits, and is
+exactly what made zyads misattribute this to cosmic-panel upstream.
+HARNESS TRAPS WORTH REMEMBERING (all cost a cycle):
+  - winit picks its X11 backend whenever DISPLAY is set, and root cannot open the user's
+    X display -> strip DISPLAY so it uses wayland.
+  - the nested comp must run AS THE SESSION USER (our shell is root); /root is not
+    traversable by lcstyle, so a parked binary must be staged somewhere readable.
+  - $! after `sudo ... &` is sudo's pid, not the compositor's.
+  - detecting the socket by diffing /run/user/1000 is wrong: a stale wayland-N file from
+    an earlier run is indistinguishable from a new one. Ask the kernel instead:
+    ss -xlp | grep "pid=$NESTED,".
+  - pgrep -x matches the binary BASENAME, so a parked build staged under another name is
+    invisible unless the harness derives the name from $COMP.
+STILL OPEN: which real client misbehaves. Upstream lead (Drakulix): popups use
+cosmic_corner_radius_toplevel_v1 even for layer surfaces => panel/applet popups.
+
+=== 2026-09-05 CLIENT-SIDE ROOT CAUSE LOCATED (code-level, culprit not yet named) ===
+The client implementation is NOT in cosmic-panel or the applets - they have no
+corner-radius code of their own. It lives in iced_winit (libcosmic's iced fork):
+  winit/src/platform_specific/wayland/event_loop/state.rs  (Action::RoundedCorners, ~1713)
+  winit/src/platform_specific/wayland/handlers/shell/corner_radius.rs
+  winit/src/platform_specific/wayland/event_loop/mod.rs    (Action::ResizeWindow, ~127)
+Confirmed by mangled symbols in the shipped binaries:
+  iced_winit::platform_specific::wayland::event_loop::state::SctkState
+  binding cosmic_corner_radius_manager_v1.
+THE CLIENT DOES CLAMP CORRECTLY - but only when the APP changes the radius:
+  half_min_dim = min(geo.w, geo.h) / 2 ; adjusted = radii.min(half_min_dim)
+THE DEFECT - the re-clamp on resize covers TOPLEVEL WINDOWS ONLY:
+  Action::ResizeWindow(id) => state.windows.iter().find(|w| w.id == id) ...
+      -> handle_action(RoundedCorners(id, cached))
+  `state.windows` holds toplevels. POPUPS are a separate collection, and
+  handlers/shell/xdg_popup.rs contains ZERO references to RoundedCorners or set_radius -
+  its only corner_radii interaction is `remove` on destroy. So a popup that the
+  compositor configures SMALLER never re-clamps, keeps the stale radius, and is killed.
+This explains every observation: zyads saw cosmic-term (a toplevel) behave correctly
+because toplevels DO get the ResizeWindow re-clamp; Drakulix noted popups use
+cosmic_corner_radius_toplevel_v1 even for layer surfaces, which is why our errors were
+toplevel-typed; and it needs a popup that shrinks after a radius was set, which is why
+it is rare.
+HYPOTHESIS TESTED AND KILLED: that our locally built /usr/local/bin/cosmic-files-applet
+(the only non-RPM applet, deployed Sep 2/3, errors first seen Sep 5) was running pre-fix
+popup code. It is NOT - our iced pin f86df958 is dated 2026-08-13 and INCLUDES the
+merged pop-os/iced#368 ("Don't collapse autosize popups to 1x1 on reconfigure",
+merged 2026-07-13). cosmic-panel RPM 1.6.0-3.fc44 was built 2026-08-19, also after it.
+Circumstantial timing was suggestive; the code says otherwise. Do not revive this
+without new evidence.
+PRIOR UPSTREAM REPORT NAMING A CULPRIT: pop-os/cosmic-panel#647 (closed, NOT merged)
+describes our exact cascade - "cosmic-app-list hit RadiusTooLarge and got disconnected,
+then the panel's own connection hit the same error thousands of times before
+cosmic-session force-restarted cosmic-panel". cosmic-app-list IS running here (pid
+1079552). It proposed clamping in the compositor instead of erroring - the same
+compositor-side change upstream rejected in cosmic-comp#2638.
+STILL NOT NAMED: which client on THIS system did it on Sep 5. The diagnostic e45ec110
+is deployed but needs a logout to take effect, then the trigger to recur.
+
+=== 2026-09-05 UPSTREAM: THE AMPLIFIER HALF IS ALREADY REPORTED (cosmic-panel#663, OPEN) ===
+Our incident is TWO independent faults stacked. Upstream has the second one.
+FAULT 2 - THE AMPLIFIER (reported, root-caused, fix UNMERGED): cosmic-panel#663
+"Panel busy-loops at 100% CPU and floods the journal (~1250 msg/s, 45 min) after fatal
+xdg_popup protocol error", open since 2026-07-31, three independent confirmations across
+different distros/kernels/GPU vendors. Root cause nailed by lucasquin 2026-08-03, and it
+is NOT in panel code:
+  wayland-client's dispatching_impl does dispatch_inner_queue().unwrap_or_default(),
+  turning Err(WaylandError::Protocol(..)) into Ok(0); calloop-wayland-source reads Ok(0)
+  as "nothing pending"; event_loop.dispatch reports success; nothing above ever learns
+  the connection died; the dead socket stays readable and the loop spins, re-logging the
+  error from wayland-backend every iteration.
+That is exactly our 2026-09-05 signature: panel alive at 100% in state R, never
+rendering, journald at 63%, cosmic-session relaying child stderr, ~333 errors/sec.
+  PR #664 "Exit on a dead wayland connection instead of busy-looping" - STILL OPEN.
+    Its own summary: "protects against ANY fatal protocol error, not just this one."
+  PR #665 "don't map applet popups before their grab is forwarded" - MERGED 2026-08-19
+    (3c08c30). Fixes ONE trigger (grab-after-map), not the amplifier.
+OUR EXPOSURE: hermelen's version analysis on #663 - epoch-1.6.0 and epoch-1.5.0 both
+point at cosmic-panel d6699ff (2026-07-24), so 1.6.0 is source-identical to the code the
+issue was filed against; 3c08c30 landed on master a month after the 1.6.0 tag. Ours is
+cosmic-panel-1.6.0-3.fc44 built 2026-08-19 FROM THE TAG, so it has neither #665 nor #664.
+(Inference from upstream's version analysis + our RPM tracking the tag; not byte-verified
+against the binary.)
+FAULT 1 - THE TRIGGER (NOT reported anywhere): iced popups never re-clamp their corner
+radius on reconfigure. Searched pop-os/iced, pop-os/libcosmic and pop-os/cosmic-panel:
+nothing. Closest prior art is the two REJECTED compositor-side proposals
+(cosmic-comp#2638, cosmic-panel#647) and the merged iced#365 which added the re-clamp for
+TOPLEVELS ONLY. So this specific gap is genuinely new and worth filing on pop-os/iced.
+HISTORICAL NOTE: libcosmic#1166 (2026-03-11) was filed by lcstyle - "Popup surfaces have
+the same protocol violation that iced PR #250 fixed for layer surfaces" - the identical
+SHAPE of bug (fix applied to one surface type, not popups), resolved by an iced submodule
+bump. Same pattern recurring in the same code area.
+
+=== 2026-09-05 STACK AUDIT: WE DID NOT MIGRATE EVERYTHING TO 1.7.0 ===
+User challenged the "patch iced" suggestion on the grounds that we should have a
+consistent build, not one spanning epochs. Audit says the user is right.
+WHAT IS ACTUALLY RUNNING (readlink of /proc/PID/exe, not assumption):
+  cosmic-comp        /usr/local/bin (ours, Sep 5)   epoch-1.7.0-parity
+  cosmic-files/term/edit + cosmic-files-applet
+                     /usr/local/bin (ours, Sep 2)   epoch-1.7.0
+  ALL panel applets incl. cosmic-app-list
+                     /usr/local/bin/cosmic-applets (ours, Aug 13)
+                                                    repo branch master-1.5.0, tag epoch-1.5.0
+  cosmic-panel       /usr/bin (DISTRO RPM)          1.6.0-3.fc44, built Aug 19
+  cosmic-app-library /usr/bin (distro)              1.6.0
+  everything else    distro RPM                     1.6.0 (built Aug 19-20)
+So the POPUP PATH - exactly where our bug lives - spans THREE epochs:
+  1.5.0 applets  ->  1.6.0 panel  ->  1.7.0 compositor.
+Local repos span epoch-1.0.9 (session, greeter, screenshot) through 1.7.0.
+TWO CONCRETE INCONSISTENCIES FOUND:
+ 1. /usr/local/bin/cosmic-panel exists (our build, Aug 12, repo tag epoch-1.0.11) but is
+    NOT the one running - the distro 1.6.0 RPM is. Dead weight that will confuse the next
+    person, and it means our panel work is not actually in the session.
+ 2. status-area is running from BOTH /usr/bin/cosmic-applets and
+    /usr/local/bin/cosmic-applets simultaneously (distro + ours).
+WHY THIS MATTERS FOR THE BUG, not just tidiness: the amplifier defect (busy-loop on a
+dead wayland connection, cosmic-panel#663 / PR #664) lives in THE PANEL, and we are
+running the distro 1.6.0 panel, which per upstream's own version analysis contains
+neither #665 (merged) nor #664 (open). We have a cosmic-panel repo but it is at
+epoch-1.0.11 and unused.
+NOT RESOLVED: the exact libcosmic/iced revision the applets were built against.
+Cargo.lock has NO source line for libcosmic or iced_winit (which normally means a path
+dep), while Cargo.toml declares libcosmic as a plain git dep with no rev and no active
+[patch] or .cargo/config override. Unexplained; do not assert an iced version for the
+applets without settling this first.
+
+=== 2026-09-05 PANEL REBASED TO EPOCH-1.7.0 (deployed 3062796a) ===
+Repo ~/Documents/Projects/cosmic-panel, new branch epoch-1.7.0-parity, pushed to fork.
+STARTING STATE: local master was at d518c7d (2026-03-18), FIVE MONTHS stale, with ZERO
+custom commits vs upstream/master - our only local work was one UNCOMMITTED hunk in
+cosmic-panel-bin/src/main.rs. Now committed as f91188d.
+CARRIED FORWARD (f91188d): applet restart throttle. Upstream restarts a crashed applet
+on ExponentialBackoff starting at 2ms, which turns one bad applet into a coredump storm;
+ours uses a flat Delayed(5s). Verified upstream 1.7.0 STILL has the 2ms backoff, so this
+is still needed.
+FREE WIN FROM THE REBASE: epoch-1.7.0's tip IS 3c08c30, the merge of PR #665
+"don't map applet popups before their grab is forwarded" - the grab-after-map fix that
+the Fedora 1.6.0 RPM does not have. So the rebase alone retires one known trigger.
+IMPORTANT DISCOVERY - /usr/local/bin/cosmic-panel WAS NOT A BINARY. It is a 747-byte
+wrapper script (ours, Aug 12, tracked in SystemReference) that sets
+__NV_DISABLE_EXPLICIT_SYNC=1 and then execs the DISTRO /usr/bin/cosmic-panel. That is
+why the running panel was the RPM: cosmic-session spawns "cosmic-panel" by bare name,
+PATH finds our wrapper at /usr/local/bin, and the wrapper handed off to /usr/bin.
+The env var is load-bearing: without it the 580.x driver leaks one sync_file fd per
+eglSwapBuffers (NVIDIA/egl-wayland#196) and the panel dies of EMFILE in 5-7h, which can
+latch cosmic-comp's frame clocks. Applets inherit it. Do NOT replace the wrapper with a
+bare binary.
+DEPLOY SHAPE: real binary installed as /usr/local/bin/cosmic-panel-1.7.0 (md5 3062796a);
+wrapper kept, env preserved, exec target repointed to it; comments updated to say why.
+SystemReference scripts/usr-local-bin/cosmic-panel updated + committed (cf6a933).
+ROLLBACK: /root/cosmic-panel-wrapper-execs-usr-bin.bak restores the old wrapper (back to
+the distro 1.6.0 panel); binary parked at /root/cosmic-panel-1.7.0-3062796a.
+TAKES EFFECT at next session start. NOT yet exercised.
+STILL OUTSTANDING: PR #664 (dead-connection fix) is NOT in this build - it is unmerged
+upstream and was not part of this step. That is the fix that actually stops the
+busy-loop wedge; the rebase only removes one trigger.
+
+=== 2026-09-05 APPLETS REBASED TO EPOCH-1.7.0 (deployed 1a0da264) ===
+Repo ~/Documents/Projects/cosmic-applets, new branch epoch-1.7.0-parity from epoch-1.7.0
+(40248fb2, 2026-08-24). All FOUR local commits cherry-picked CLEANLY, no conflicts:
+  2ddee6cb  pin smithay-clipboard to Lcstyle/fix-worker-abort
+  69d9872f  drop panic=abort   (verified upstream 1.7.0 STILL sets panic="abort":67)
+  1f2f193f  build against the local libcosmic fork for the journald stdio shim (#655)
+  fa99baa4  comment correction
+LIBCOSMIC QUESTION RESOLVED - and it is NOT the version regression I feared. The applets
+[patch] libcosmic AND its vendored iced to ../libcosmic (branch unified-1.4.0-uplift).
+That branch name is STALE AND MISLEADING: the fork is 55 commits AHEAD of 511384f6 and
+0 BEHIND, and 511384f6 is exactly the rev upstream 1.7.0 pins. Its vendored iced is
+f86df9587 (2026-08-13) - the same revision analysed for the corner-radius work, which
+DOES contain iced#365 (toplevel re-clamp) and #368 (popup 1x1). So the applets were
+never running 1.4.0-era client code, and they are no worse than the RPM applets on the
+popup re-clamp gap (which is unfixed everywhere).
+This also explains the earlier Cargo.lock mystery: no `source` line for libcosmic/iced
+because 1f2f193f converts them to PATH dependencies. Mystery closed.
+JOURNALD SHIM STILL NEEDED (libcosmic 940ec68c7): the panel owns both the applet's
+stderr pipe and its wayland socket, so when the panel dies the disconnect log panics on
+the dead pipe and aborts the applet. Same failure family as cosmic-panel#663.
+DEPLOY SHAPE: /usr/local/bin/cosmic-applets is a single 117MB MULTI-CALL binary; the 15
+per-applet names (incl. cosmic-app-list and cosmic-panel-button) are 14-byte SYMLINKS to
+it. Distro uses the same scheme under /usr/bin. Swapped the binary only; all 15 symlinks
+verified to still resolve. Confirmed 1.7.0 still builds every name that has a symlink -
+including cosmic-applet-a11y, which my first grep missed because the name contains digits.
+VERIFIED: 0 missing shared libs; cosmic-applet-time launched against a NESTED cosmic-comp
+(not the live session) and ran the full 8s without error before being killed.
+ROLLBACK: /root/cosmic-applets-1.5.0-50f20498 (copy back over /usr/local/bin/cosmic-applets).
+New binary also parked at /root/cosmic-applets-1.7.0-1a0da264.
+NOT PUSHED: this repo has NO fork remote - both origin and upstream point at
+pop-os/cosmic-applets, and there is no Lcstyle/cosmic-applets on GitHub. Branch is local
+only. (cosmic-panel by contrast has origin=Lcstyle fork, so that one pushed fine.)
+STACK NOW: comp 1.7.0 / panel 1.7.0 / applets 1.7.0 / files+term+edit 1.7.0. The popup
+path is finally single-epoch. Everything else on the box is still distro 1.6.0.
+
+=== 2026-09-05 VERIFIED: clipboard-manager cursor customizations NOT lost ===
+User asked whether the applets rebase cost us the iced/libcosmic customizations behind
+the clipboard manager's "dialog at mouse cursor". It did not, and the premise was
+slightly off: the feature is not in libcosmic or iced at all.
+IT LIVES IN THE CLIPBOARD MANAGER ITSELF - ~/Documents/Projects/clipboard-manager,
+branch integrated-features-1.4.0, working tree clean. All five commits verified as
+ancestors of HEAD:
+  ed8545f  Position D-Bus triggered popups at mouse cursor location
+  11ecbf4  Position D-Bus popups at mouse cursor via single-surface transition
+  14fb8f6  Keep layer surface popup fully on-screen near screen edges
+  fb67a8f  Use centered fullscreen overlay for D-Bus triggered popups
+  d454322  add wayland cursor position security research
+Deployed binary (2026-08-13) postdates the newest of them (2026-02-12) and contains
+cursor-position symbols. It is a SEPARATE binary from cosmic-applets, so today's rebase
+could not have touched it.
+libcosmic fork: untouched today (HEAD 06ba103be, 2026-08-13). iced submodule fork:
+untouched (f86df9587, 2026-08-13, 7 custom commits vs pop-os/iced).
+COUPLING WORTH REMEMBERING: clipboard-manager, cosmic-applets AND cosmic-files/term/edit
+all [patch] libcosmic and iced to the SAME local paths (../libcosmic, ../libcosmic/iced).
+So rebasing the libcosmic fork later is a fleet-wide event - every one of those has to be
+rebuilt together or they silently diverge from the deployed binaries. Both libcosmic and
+its iced submodule currently carry UNCOMMITTED work (libcosmic: 3 untracked files +
+moved submodule pointer; iced: modified Cargo.lock + an untracked issue draft), so that
+rebase is not a clean starting point today.
+NOTABLE FIND while looking: our iced fork already carries
+  52cf9217f  fix: make SCTK dispatch errors fatal
+which is the same class of fix as the unmerged cosmic-panel#664 (stop treating a dead
+wayland connection as "nothing happened"). Worth checking whether that already protects
+the applets from the busy-loop wedge, and whether it can be lifted into the panel.
+
+=== 2026-09-05 CHECKED: our iced fix 52cf9217f does NOT cover the panel wedge ===
+Question: does our existing iced commit 52cf9217f ("make SCTK dispatch errors fatal",
+Feb 2026) already protect against the busy-loop-on-dead-connection wedge?
+ANSWER: NO, for two independent reasons.
+1) WRONG ERROR CLASS. Our fix is at iced winit/.../event_loop/mod.rs:483:
+     if let Err(err) = state.event_loop.dispatch(None, &mut state.state) {
+         log::error!("SCTK dispatch error (fatal): {err}"); return Err(...); }
+   but a wayland PROTOCOL error never reaches that Err. Verified in our exact pinned
+   crate, wayland-client-0.31.12/src/event_queue.rs:479, which swallows it DELIBERATELY
+   and says so:
+     // We purposefully ignore the possible error, as that would make us early return in
+     // a way that might lose events, and the potential socket error will be caught in
+     // other places anyway.
+     let mut dispatched = backend.backend.dispatch_inner_queue().unwrap_or_default();
+   dispatching_impl then returns Ok(dispatched). So dispatch() returns Ok and our guard
+   never fires. It catches calloop-level/IO errors only. lucasquin's analysis on
+   cosmic-panel#663 is correct and reproducible in our tree.
+2) WRONG BINARY. cosmic-panel does not use iced's event loop at all - it drives sctk
+   (smithay-client-toolkit 0.20) + calloop directly and pulls libcosmic/iced_tiny_skia
+   for RENDERING only. Our built panel binary has ZERO iced_winit sctk event-loop
+   symbols. So even a correct iced fix could not protect the panel.
+THE REAL FIX (upstream PR #664, still unmerged) is 5 lines in
+cosmic-panel-bin/src/xdg_shell_wrapper/mod.rs, right after the dispatch:
+     if let Some(err) = global_state.client_state.connection.backend().last_error() {
+         bail!("wayland connection is dead, exiting so the session can restart us: {err}");
+     }
+last_error() is the correct API precisely because wayland-backend RECORDS the error even
+when the dispatch path drops it.
+APPLICABILITY TO OUR TREE - VERIFIED, both preconditions hold:
+  - anchor line exists on our epoch-1.7.0-parity branch at
+    cosmic-panel-bin/src/xdg_shell_wrapper/mod.rs:139
+  - last_error() exists in our pinned wayland-backend-0.3.12 (client_api.rs:205)
+ALSO FOUND: the applets' iced event loop has ZERO last_error() checks, so the applets
+are unprotected against the same protocol-error case. A matching guard there is a
+separate change, and would be genuinely new work (not an upstream backport).
+
+=== 2026-09-05 PANEL: dead-connection fix applied (f5adf06, deployed 315a1b98) ===
+Backported upstream cosmic-panel PR #664 (unmerged) onto epoch-1.7.0-parity:
+cosmic-panel-bin/src/xdg_shell_wrapper/mod.rs, after event_loop.dispatch(), ask
+connection.backend().last_error() and bail! if set. Builds clean. Wrapper unchanged
+(still execs /usr/local/bin/cosmic-panel-1.7.0). Pushed to fork. Rollback:
+/root/cosmic-panel-1.7.0-3062796a (pre-664) or the wrapper backup for stock 1.6.0.
+
+=== 2026-09-05 WHERE THE DEAD-CONNECTION DEFECT ACTUALLY LIVES ===
+It is NOT a gap in iced. It is a gap in Smithay's calloop-wayland-source, and it is
+ALREADY REPORTED with a fix pending:
+  Smithay/calloop-wayland-source#8  "flush_queue swallows WaylandError::Protocol"
+                                     open, 2026-05-01. Reporter's symptom is ours
+                                     verbatim: "my application's main loop simply
+                                     iterates at 100% CPU forever."
+  Smithay/calloop-wayland-source#11 "Stop ignoring non-IO errors" - open, 2026-08-02,
+                                     UNMERGED. Fixes #8.
+VERIFIED IN OUR PINNED calloop-wayland-source-0.2.0 - the swallow is real and it is
+inconsistent between paths:
+  flush_queue (lib.rs:222)          if let Err(WaylandError::Io(err)) = queue.flush()
+                                    -> Protocol falls through, returns Ok(())  SWALLOWED
+  before_handle_events (lib.rs:200) if let Some(Err(WaylandError::Io(err))) = ...read()
+                                    -> same shape                              SWALLOWED
+  the dispatch-callback helper (lib.rs:252) DOES handle it:
+                                    Err(Backend(Protocol(err))) => break Err(PROTO)
+So one of three paths propagates and two drop it silently.
+WHY PROPAGATING IS THE CORRECT FIX (PR #11's own argument, and it is a good one):
+calloop's documentation classifies protocol errors as "Errors that mean your event
+source simply cannot process more events", so an EventSource is supposed to propagate
+them. This is not a judgement call by us.
+CONSEQUENCE FOR THE "GUARD IN ICED" IDEA: it would be a DOWNSTREAM WORKAROUND for a
+known upstream bug - the anti-pattern. Defensible only as a stopgap while #11 is
+unmerged, and must be labelled as such. Same is technically true of the panel backport
+we just shipped, but that one is justified: it is our binary, the upstream fix is
+unmerged, and it is what actually stops the wedge.
+BETTER OPTION IF WE WANT APPLET COVERAGE: patch calloop-wayland-source itself (one
+crate, via [patch.crates-io]) rather than iced. That fixes the panel, every applet and
+any other client in ONE place instead of per-client. Cost: it is a shared dep, so every
+project's lock changes and all of them need rebuilding together.
+
+=== 2026-09-05 WHAT "unified-1.4.0-uplift" ACTUALLY IS (naming, not staleness) ===
+Question raised because the branch name reads like we are pinned to epoch 1.4.0. We are
+not. Measured, not assumed:
+  libcosmic fork HEAD 06ba103be dated 2026-08-13
+  vs 511384f6 (the rev upstream epoch-1.7.0 apps pin, dated 2026-07-14):
+      55 commits AHEAD, 0 BEHIND.
+So the branch contains everything upstream 1.7.0 wants plus 55 local commits, and is a
+month NEWER than the 1.7.0 pin. "1.4.0" is a stale label from when the unified-fork
+lineage was created (see task #84: "Phase B W3: forward-port Lcstyle/libcosmic unified
+onto pop-os/libcosmic master"); "-uplift" IS the forward-port. Nobody renamed it after.
+TWO DIFFERENT AXES, which is what makes it confusing: the APP repos are on epoch-1.7.0
+tags; libcosmic is a LIBRARY pinned by revision and has no matching epoch tag. "On
+1.7.0" and "on unified-1.4.0-uplift" are both true and not in conflict.
+WHO LINKS WHAT (from each Cargo.lock, authoritative):
+  cosmic-comp, cosmic-term, cosmic-applets, clipboard-manager, cosmic-files, cosmic-edit
+      -> PATH DEP ../libcosmic  (the shared fork, Aug 13)
+  cosmic-panel -> upstream git libcosmic 20dfd7c (2026-07-01) - its local [patch] is
+      commented out.
+CORRECTION to something I said earlier this session: I reported cosmic-files and
+cosmic-edit as resolving libcosmic "from upstream git". Wrong - that came from a grep
+that missed their patch sections. The lock files show PATH DEP for both.
+THE ONE REAL INCONSISTENCY LEFT: cosmic-panel links libcosmic 20dfd7c, which is TWO
+WEEKS OLDER than the 511384f6 that upstream 1.7.0 pins, and ~6 weeks older than the
+shared fork every other project uses. Fixable by uncommenting the panel's libcosmic
+[patch] and rebuilding, but that is a change with its own risk and was not done.
+
+=== 2026-09-07 ARTIFACTING RECURRED IN CHROME - FIX IS IN AND RUNNING, NOT SUFFICIENT ===
+User reports Chrome artifacting after resume. Verified the whole chain, no gap:
+  source   fe0dda4b IS an ancestor of HEAD; the mem::take(&mut self.suspended) repaint
+           block is present in resume()
+  built    caf4af5c  2026-09-05 14:59:18
+  deployed caf4af5c  (identical)
+  RUNNING  caf4af5c  pid 4890, started 2026-09-06 08:35:38
+  cycle    suspend 2026-09-07 09:46:40 -> resume 10:51:40 (1h05m)
+So this is NOT a stale-binary or missed-deploy problem. The fix ran on the right code
+and the corruption still happened.
+WHY IT PLAUSIBLY CANNOT HELP HERE: Chrome is a NATIVE WAYLAND client
+(ozone-platform=wayland, 51 procs, own gpu-process) with
+AcceleratedVideoDecodeLinuxGL + AcceleratedVideoDecodeLinuxZeroCopyGL, so its content
+lives in DMA-BUF in VRAM. fe0dda4b resets the COMPOSITOR's swapchain buffer ages and
+forces a full repaint - a full repaint re-composites each client from ITS buffer, so if
+Chrome's DMA-BUF did not survive the GPU power cycle, we faithfully redraw garbage.
+Compositor-side repaint cannot fix client-side buffer loss.
+THIS REOPENS THE FEBRUARY THEORY, which I retired on 2026-09-04 on the strength of a
+single clean trial. Two candidate mechanisms remain, and they need OPPOSITE fixes:
+  (a) Chrome's DMA-BUF content genuinely destroyed -> nothing compositor-side helps;
+      only the client redrawing fixes it.
+  (b) Chrome's buffer is intact but OUR cached texture in RendererSurfaceState points at
+      garbage VRAM, and import_surface() skips re-import because an entry exists
+      (Cosmic_NVidia_S3_Sleep_Issue_Investigation.md lines 941-945) -> invalidating the
+      texture cache on resume WOULD fix it.
+EVIDENCE THAT RESUME PATH RAN AT ALL (indirect): cosmic-comp logged "Failed to destroy
+old mode property blob" x4 at 10:51:42 (one per output), i.e. it re-modeset all four
+outputs, and nvidia-resume.service completed at 10:51:42. But there is NO logging in the
+repair block itself, so whether `suspended` was actually true - i.e. whether
+reset_buffers + queue_redraw ran per surface - is UNPROVEN. Do not assume it ran.
+NEXT STEP AGREED WITH NOBODY YET: add one log line inside the
+`if std::mem::take(&mut self.suspended)` block (output name + that it fired). Cheap,
+and it settles "did the repair run" before any further theorising. Second question for
+the user: is the artifacting now CHROME ONLY, or still panel/dock too? Chrome-only
+would mean fe0dda4b did fix the compositor-owned surfaces and the residue is purely
+client-side - which points at (a)/(b) and away from the swapchain.
+
+=== 2026-09-07 USER HYPOTHESIS TESTED: "the binary with the workaround isn't running" ===
+DISPROVEN, with a discriminating test rather than inference:
+  running pid 4890 binary contains the string "killing toplevel with radius_too_large"
+    (added by e45ec110) -> 1 occurrence
+  known-good d614885f contains it -> 0 occurrences (correct: it predates e45ec110)
+Since fe0dda4b is an ancestor of e45ec110 on the same branch, the resume-repaint fix IS
+compiled into the running binary. The d614885f control proves the test discriminates.
+NOTE ON A FALSE LEAD I ALMOST REPORTED: rebuilding HEAD produced md5 46116d0d != the
+deployed caf4af5c. That is NOT evidence of a source mismatch - rust release builds are
+not byte-reproducible (build ids, LTO nondeterminism). Do not treat a differing rebuild
+hash as proof of drift.
+WHAT ACTUALLY DOES NOT SQUARE - and it is my error, not a deployment problem:
+THREE suspend/resume cycles have run on caf4af5c, all on the same comp (pid 4890,
+started 2026-09-06 08:35:38):
+  Sep 06 21:49:28 -> Sep 07 06:40:52   8h51m  overnight
+  Sep 07 09:46:40 -> Sep 07 10:51:40   1h05m
+  Sep 07 11:49:28 -> Sep 07 14:11:29   2h22m
+The 2026-09-03/04 run I called a SUCCESS was 8h15m, also overnight - nearly the same
+shape as the first cycle above. Which of the three showed corruption is UNKNOWN; asked
+the user.
+I DECLARED THIS FIXED ON ONE TRIAL. That is the premature-root-declaration
+anti-pattern. A single clean overnight resume is equally consistent with "the fix works"
+and "that resume happened to be fine" - this fault has always been intermittent because
+it depends on WHICH DMA-BUF allocations fail to restore. "Back to square one" may be
+literally true: we may never have left it.
+INSTRUMENTATION SHIPPED (18b41d11, deployed ac6ddaec): resume() now logs BOTH outcomes
+with warn! (this compositor emits zero INFO lines at its default level - measured, 0 INFO
+lines from cosmic-comp this boot, so info! would have been invisible):
+  repairing=true  -> "post-suspend, resetting buffer ages and forcing a redraw"
+  repairing=false -> "NOT repairing - surface was never marked suspended"
+READING THE RESULT AT NEXT RESUME - three outcomes, three different conclusions:
+  (1) repairing=true per output, corruption still present -> the swapchain theory is
+      dead; move to the texture-cache / client-buffer fork (Feb doc scenarios A-D).
+  (2) repairing=false -> suspend() never ran, the repair has been DEAD ALL ALONG, and
+      the 2026-09-04 "success" was luck. Fix the flag, not the repaint.
+  (3) no log lines at all -> resume() is not being called on this path; the whole
+      mechanism is in the wrong place.
+Rollbacks: /root/comp-preinstrument-caf4af5c, /root/comp-1.7.0-corner-seats-d614885f
+(the binary that was running during the one clean trial - the A/B control).
+
+=== 2026-09-08 ROOT DEFECT IN MY OWN FIX: WRONG SMITHAY API (41da1e2d, deployed 4abffdc2) ===
+User screenshots (swappy-20260908_073529 panel, swappy-20260908_074221 chrome) taken 31s
+and ~7min after the 2026-09-08 01:20:36 -> 07:34:58 resume, on caf4af5c (fix present).
+WHAT THE CHROME SCREENSHOT SHOWS - and it overturned my previous reading: the corruption
+is NOT random noise. It is COHERENT CONTENT FROM ANOTHER WINDOW - terminal text
+("develop 01dff06b success - the #136+#139 merge", "algo3CKS4.service live, deferred
+since 00:53 UTC") bleeding through a Chromium window, while the Home Assistant cards
+Chrome actually repainted are crisp and correct. Real pixels from the wrong source =
+un-repainted regions retaining PRE-SUSPEND SCREEN CONTENT. That is precisely the failure
+fe0dda4b was written to prevent.
+MY GLYPH-ATLAS HYPOTHESIS FROM THE PANEL SHOT WAS WRONG. Speckle-on-text looked like a
+corrupted glyph atlas; the chrome shot shows whole coherent regions, so it is stale
+composited content, not garbage memory. Recorded so nobody revives the atlas theory.
+THE ACTUAL DEFECT - I called the wrong function. smithay exposes two, documented
+differently (src/backend/allocator/swapchain.rs:233 and :240):
+  reset_buffers()      "Remove all internally cached buffers."      <- what I called
+                       for slot in &mut self.slots { *slot = Default::default(); }
+  reset_buffer_ages()  "Reset the age for each buffer ... discard all damage information
+                       and force a full redraw for the next frame."  <- the intent
+My own comment said "reset the buffer ages so every buffer is treated as unknown and
+fully repainted" and then called the other one. Dropping the cached buffers does not tell
+the damage tracker to forget what it believes is on screen, so the compositor kept
+skipping regions it considered current and pre-suspend content survived in them.
+API NOTE: reset_buffer_ages() is on DrmCompositor, NOT DrmOutput (which only re-exports
+reset_buffers at output.rs:670). Reach it via compositor.with_compositor(|c| ...)
+(output.rs:793, hands you &mut DrmCompositor).
+HONESTY: this is a demonstrable API/intent mismatch, corrected on that basis alone. It is
+NOT proven to be the whole cause - the corruption is intermittent and I have declared
+victory prematurely twice. The instrumentation from 18b41d11 is still in this build, so
+the next resume answers both questions at once: did the repair fire, and did clearing the
+real damage history change the outcome.
+DEPLOYED 4abffdc2 = instrumentation (18b41d11) + age fix (41da1e2d). Needs a logout.
+Rollbacks: /root/comp-1.7.0-instrumented-ac6ddaec, /root/comp-preinstrument-caf4af5c,
+/root/comp-1.7.0-corner-seats-d614885f (the one clean-trial binary).
+
+=== 2026-09-08 CORRECTION TO THE ENTRY ABOVE - THE "WRONG API" IS NOT ESTABLISHED AS THE CAUSE ===
+User asked the obvious question I should have asked myself: if the method call was wrong,
+why did it ever appear to work? Traced the full chain:
+  DrmOutput::reset_buffers (output.rs:670)
+    -> DrmCompositor::reset_buffers (compositor/mod.rs:2631)
+      -> Swapchain::reset_buffers (swapchain.rs:234)
+         for slot in &mut self.slots { *slot = Default::default(); }
+Emptying a slot means the next frame ALLOCATES A FRESH BUFFER, and a fresh Slot has
+AGE 0. Age 0 = "contents unknown" = full redraw. reset_buffer_ages() also lands every
+slot at age 0. BOTH CALLS FORCE A FULL REDRAW. The wrong call was therefore NOT
+obviously ineffective, and my previous entry overstated it as "the actual defect".
+REAL DIFFERENCE between them, which is smaller than I claimed:
+  reset_buffers()     drops the buffers -> reallocation churn right after GPU resume;
+                      allocators commonly recycle the BOs just freed, so a "new" buffer
+                      can hold old pixels (still age 0, so still redrawn - I cannot make
+                      this stick as an explanation)
+  reset_buffer_ages() keeps buffers where the Arc is not shared, resets age in place
+41da1e2d is therefore a CORRECTNESS CLEANUP (right API for the documented intent,
+cheaper, no realloc at a fragile moment), NOT a proven fix. Downgraded.
+THE PARSIMONIOUS EXPLANATION FOR "worked then stopped": it never reliably worked. The
+2026-09-03/04 clean resume was ONE SAMPLE of an intermittent fault that depends on which
+DMA-BUF allocations fail to restore on a given cycle. I attributed that sample to my
+change with no control, and every conclusion since rests on that attribution.
+"Not nearly as bad as before" may be variance, not partial fixing.
+THIRD PREMATURE ROOT DECLARATION THIS WEEK (send_configure no-op -> reset_buffers
+theory -> wrong-API theory). Per the skill's own rule, stop declaring roots: the
+instrumentation in this build answers "did the repair fire" empirically, and until it
+reports, no further mechanism claims.
+
+=== 2026-09-09 INSTRUMENT VALIDATED BEFORE THE EXPERIMENT (baseline captured) ===
+User logged out/in; no suspend cycle yet. Verified the instrument works BEFORE relying
+on it, so that a silent result later is meaningful rather than a plumbing failure.
+RUNNING: pid 424037, md5 4abffdc2 (= 18b41d11 instrumentation + 41da1e2d age fix),
+started 2026-09-09 07:28:31. Deployed binary matches.
+STARTUP BASELINE - 8 lines, all repairing=false, which is CORRECT:
+  07:28:27  pid 423283 (greeter comp)  DP-2 DP-1 DP-3 HDMI-A-1  repairing=false
+  07:28:33  pid 424037 (session comp)  DP-2 DP-3 DP-1 HDMI-A-1  repairing=false
+Confirms three things: (1) the warn! reaches the journal, so info! really would have been
+invisible; (2) resume() is called ONCE PER OUTPUT at startup - which is exactly why the
+ungated version crash-looped the greeter on 2026-09-02; (3) the gate reports false at
+hand-off, i.e. it behaves as designed on the startup path.
+GOTCHA WORTH KNOWING: the output name and flag are STRUCTURED tracing fields
+(F_OUTPUT, F_REPAIRING). journalctl's default format DROPS them - the line looks like a
+bare message with no detail. Use -o verbose/-o json. Wrapper committed:
+  scripts/resume-repair-log.sh   (37e02986)
+prints TIME / OUTPUT / REPAIRING plus the suspend cycles for context.
+STILL PENDING: the actual S3 cycle. Reading guide unchanged - repairing=true + clean
+means the age fix mattered; repairing=true + still corrupt moves us to the client/texture
+fork; repairing=false after a REAL resume would mean suspend() never runs and the repair
+has never once fired, which would retire every mechanism theory from this week at a
+stroke.
+
+=== 2026-09-10 DEFINITIVE: THE REPAIR FIRES AND THE CORRUPTION SURVIVES IT ===
+Overnight cycle: suspend 2026-09-09 22:07:23 -> resume 2026-09-10 06:45:00, on 4abffdc2
+(instrumentation + reset_buffer_ages). User reports definitive artifacting and screen
+corruption. Instrumentation says:
+  06:45:04 EDT (10:45:04 UTC)  DP-1 DP-2 DP-3 HDMI-A-1   repairing=TRUE
+Four seconds after resume, all four outputs. Compare the startup baseline on the same
+binary: 8 lines, all repairing=false. So the gate is correct in BOTH directions and the
+repair definitely executed.
+WHAT THIS PROVES, and it is a NEGATIVE RESULT, which is the solid kind:
+  suspended flag set    -> yes
+  damage history cleared (reset_buffer_ages) -> yes
+  full redraw forced (queue_redraw(true))    -> yes
+  screen still corrupt  -> yes
+Therefore the corruption is NOT stale content in the compositor's swapchain, and it is
+NOT a damage-tracking failure. A full recomposite pulls from the CLIENT TEXTURES, and the
+result is still wrong, so the bad data is UPSTREAM of the compositor's damage tracking.
+THE ENTIRE SWAPCHAIN LINE OF INVESTIGATION IS RETIRED - fe0dda4b and 41da1e2d are correct
+housekeeping (a full repaint on resume is right regardless) but they were never the cure.
+CONVERGING EVIDENCE for the texture-cache mechanism (Feb doc lines 941-945):
+  1. full repaint provably happens, corruption persists            (this instrumentation)
+  2. corruption is COHERENT PIXELS FROM ANOTHER WINDOW, not noise  (chrome screenshot)
+  3. it clears when the client redraws - hovering, interaction      (user, repeatedly)
+  4. it hits every GPU client at once: chrome, desktop, panel       (user)
+(1)+(2) say the compositor faithfully composites a texture that holds the wrong memory.
+(3) says a NEW client commit re-imports correctly, so the client's buffer is fine and it
+is OUR CACHED TEXTURE that is stale. That is import_surface() skipping re-import because
+an entry already exists for the ContextId.
+SMITHAY BLOCKER CONFIRMED (why Feb needed a local fork): RendererSurfaceState is a public
+struct but EVERY field is pub(crate), including
+  renderer_seen: HashMap<ErasedContextId, CommitCounter>
+  textures:      HashMap<ErasedContextId, Box<dyn Any>>
+and the only public methods are read accessors (texture(), damage(), buffer(), ...).
+with_renderer_surface_state() is public but hands out no mutation. There is NO public way
+to invalidate the cache.
+TWO ROUTES, NEITHER STARTED:
+  A. Patch smithay to expose invalidation (what Phase 8 did in Feb). We already consume
+     smithay by git rev, so a fork/patch is mechanically easy; the cost is owning it.
+  B. Force a NEW ErasedContextId on resume so every cache lookup misses and re-imports
+     via public API only. resume_session() (kms/mod.rs:363) already calls
+     clear_used_devices() (:373) + refresh_used_devices() (:375) - NOT YET CHECKED whether
+     that actually constructs new EGLContexts (new ContextId) or reuses them. If it
+     reuses, making it recreate is the whole fix and needs no smithay changes.
+CHECK B FIRST. It is the cheaper answer and it may already be half-built.
+
+=== 2026-09-10 HYPOTHESIS AUDIT: route B is NOT the fix - it is already running ===
+Traced end to end in source (no inference): resume_session (kms/mod.rs:363, comment "recreate
+all graphics contexts") -> clear_used_devices (:793, egl.take + api.remove_node +
+update_surface_nodes(&empty)) -> device.rs:1141 diffs nodes and sends NodeRemoved/NodeAdded
+to every surface thread -> surface/mod.rs:805 node_added does GlowRenderer::new(egl) ->
+smithay ContextId::new is an id_gen! counter (never reused) -> MultiRenderer.context_id()
+derives from the device renderer's -> import_surface Entry::Vacant -> FULL RE-IMPORT from
+the client's buffer. So every resume already discards every cached texture and rebuilds it
+from the client's DMA-BUF, and the corruption survives. Together with 2026-09-10's
+instrumented repaint (repairing=true x4, still corrupt), EVERY compositor-side
+repaint/re-import/cache mechanism is retired on evidence. The compositor has no correct
+source pixels to paint from.
+THEREFORE the failing element is the CLIENT'S BUFFER CONTENTS after NVIDIA VRAM restore,
+and nothing tells the client to present a fresh one. This exact mechanism was written in
+this ledger on 2026-09-02 (lines 204-208) and then set aside for a week of compositor
+patches - the central owl finding.
+UPSTREAM POSITIONS (verified): Drakulix on cosmic-comp#2097 (Feb 13): "a bug of the
+nvidia-driver, which clears its VRAM contents without informing the client (or us)";
+correct fix = surface-invalidation-v1 (wayland-protocols MR 180: opened, 0/3 ACKs, wlroots
+impl opened 2022-12-16 - 4 years stalled). smithay#2139 MERGED 2026-08-14 (NOT in our pin
+5fb12b8): Renderer::invalidate_caches + multi-GPU cache cleanup; explicitly does NOT touch
+per-surface textures - relevant to the #2658 hollow-MultiTexture nearby defect (we log
+2-21 "import for wrong devices" per resume), not to stale client buffers. Upstream
+cosmic-comp: 39 commits since 1.7.0, none touch resume. Our #2821: 0 comments; OWES A
+CORRECTION (reset is housekeeping, not the cure) - needs user go-ahead before editing.
+FEBRUARY RECONCILED: it fixed a different symptom (grey LOCK SCREEN) with send_frames +
+reset_buffers/Idle/queue_redraw; Theory C (texture cache) was reclassified "contributing
+factor, not needed"; Phase 8 scenario diagnostics NEVER produced a result. Core v3
+c41df75c (send_frames for ALL outputs on S3 resume) is on fix/v3-frame-callbacks and NOT
+in HEAD; HEAD nudges lock surfaces only (kms/mod.rs:462-503). A frame callback does not
+make an idle window redraw anyway.
+NVIDIA LEVERS: PreserveVideoMemoryAllocations=1 (active, save 2.6s, restore clean, no Xid,
+contents still wrong); TemporaryFilePath is /var/tmp (memory note saying /var/tmp/nvidia is
+STALE); mem_sleep offers s2idle [deep]; S0ix=0. The ~2s window between VRAM save finishing
+(09:46:38->40) and user.slice freeze (09:46:40) is real and structural.
+DELIVERABLES: SystemReference docs/investigations/2026-09-10-post-resume-corruption-owl-
+and-doe.md (source trace, evidence table, theory ledger, upstream, lever map, 14-section
+owl, DOE summary) + DOE registry experiment 2026-09-10-post-resume-stale-client-buffers
+(problem.md, design.md, matrix.csv: 2^(4-1) Res IV, D=ABC, 8 runs, factors sleep_mode /
+send_frames / reconfigure_all / freeze_first; PreserveVideoMemoryAllocations=0 excluded as
+unsupported upstream).
+NEXT (no behaviour changes): Stage 0 - per-surface commit census in the commit() handler
+(wayland/handlers/compositor.rs:260) + screencopy diff hook; two anchor cycles; s2idle
+probe in parallel (free). reconfigure_all must EXCLUDE POPUPS (iced re-clamp gap ->
+radius_too_large kill); freeze_first needs a watchdog thaw.
+
+=== 2026-09-10 CORRECTION: send_frames-on-resume WAS absorbed upstream, correctly ===
+User: "didn't we already do this in my previous build?" Yes. Feb core v3 c41df75c sent
+send_frames(output, None) for all outputs on S3 resume + DPMS-on. Lineage check by
+subject: present in master (Feb 17), ABSENT from epoch-1.4.0-daily (Aug 13) onward,
+never in upstream. It was one of the "2 upstream-absorbed" at the Aug 13 1.4.0 migration
+(the other being 385670fe/5c2d16e1 KMS-state reset - that one was NOT absorbed, flagged
+Sep 2, re-derived as fe0dda4b).
+THE ABSORPTION WAS CORRECT: upstream 3d3a566a "kms: Always send frame callbacks"
+(Drakulix 2025-05-27, IN HEAD) removed the else-gating in surface/mod.rs so
+send_frame_callbacks() runs on every on_vblank / on_estimated_vblank / redraw regardless
+of whether a frame rendered. With the gated repaint guaranteeing a post-resume frame,
+clients DO get frame callbacks after resume today. Only difference vs explicit
+send_frames(None): the Some(sequence) path has a 995ms per-surface throttle and
+primary-output gating (state.rs:1295-1335).
+SO my lever-map row "send_frames: one line, not in HEAD" was WRONG - and the correction
+STRENGTHENS the diagnosis: idle clients receive the callback and still do not redraw.
+A callback paces; it does not force (Feb Theory D, now for ordinary surfaces). Docs and
+the DOE factor B description corrected; B kept as a low-prior "throttle bypass" factor so
+the screen measures it rather than assumes it.
+
+=== 2026-09-10 PIVOT: THIS IS A COMPOSITOR-LINEAGE REGRESSION, NOT A DRIVER LIMITATION ===
+User challenge: "wasn't present in my 1.4.0 build with the 7 fixes; S3 is correct; GPU swapped
+3090Ti->1080Ti; ruling: NO s2idle; did you read the full NVIDIA doc?" Honest answer: I had
+NOT read it in full. Read now: exec summary (15 phases), all hardware/corruption lines,
+Phases 5b/8/11/13, scoreboard; July doc section 2 in full; #2096 Aug 5 comment; ledger
+lines 5-12 (the Jul 27 2x2). The picture I built this week is CONTRADICTED by evidence
+that was already in the tree:
+TIMELINE (corrected):
+  - Feb 2026 (3090 Ti, Z270, open kmod): NO app-window artifacting reported. Symptom was
+    grey/black LOCK SCREEN (frame-callback deadlock + KMS state). Upstream #1113 mentioned
+    "VRAM texture corruption after resume" as related. The Feb doc's S3 verdicts do NOT
+    transfer to app-window corruption on the 1080 Ti.
+  - <= Jul 24 (1080 Ti, 580.173.02 akmod-580xx LEGACY, X870): app-window corruption WAS
+    reported, root-caused to a 27s stale-VRAM window (blocking sleep hook), FIXED Jul 24,
+    confirmed clean; ~12 clean resumes Jul 27->Aug 2 on 4ba024b1.
+  - Jul 27 controlled 2x2 on THIS hardware/driver, VT round-trip as oracle (ledger 5-8):
+      stock 1.4.0 FAIL | master FAIL | 3e84968d-base+fork(19) PASS | master+fork FAIL
+    => cure requires the OLD BASE; "master base defeats the cure". NEVER BISECTED (ledger
+    161: "VT-switch round-trip on 1.5.0 comp (still untested)"), then the daily driver was
+    moved onto that base anyway (Aug 13 -> 1.4.0/1.5.0, Sep 2 -> 1.7.0).
+  - Sep 2: artifacting reported on the 1.5.0/1.7.0 base. Driver unchanged until Sep 5
+    (580.178.04). So GPU/driver are NOT the discriminator; the base is.
+KNOWN-GOOD 4ba024b1 = base 3e84968d (merge-base of 1.0.9/1.0.16/1.4.0 = a 1.0.9-era
+upstream commit; the Aug 12 ledger correction was right, my "1.4.0+fork" label was wrong)
++ 19 fork commits INCLUDING 5c2d16e1 reset-on-resume and 73946193 send_frames-on-resume,
+smithay pin e84a4ca (Apr 2026). It boots nested on today's stack (2 benign EGL msgs).
+HEAD carries the suite's functional equivalents (6 commits verbatim + 3d3a566a callbacks +
+fe0dda4b/41da1e2d reset) on the 1.7.0 base, smithay 5fb12b8, and corrupts.
+CONFOUNDS since July, all controlled by re-running 4ba024b1 today: kernel 7.1.5->7.1.13,
+driver .173->.178 (Sep 5), Chromium 150->151 (Aug 5), panel explicit-sync wrapper (Aug 12).
+FALSIFIED by July timing: the ~2s VRAM window. Jul 27 19:45:59 and 22:32:23 cycles show
+nvidia-suspend Deactivated / user.slice frozen / PM: suspend entry in the SAME SECOND -
+identical to Sep 7 - and were clean. DOE factor D (freeze_first) is dead.
+BISECT SPACE: 3e84968d..epoch-1.4.0 = 180 commits (82 in backend/wayland/state), incl. the
+whole blur/background-effect pipeline (new: known-good exports NO ext_background_effect),
+push-based render elements (e4c07169), SurfaceRenderElement (178c6593), "Don't use
+separate damage_output calls" (1c5ef576), cgmath->glam, corner-radius v2, image-copy;
+1.4.0..1.5.0 = 12 (5); 1.5.0..1.7.0 = 27 (9); plus smithay e84a4ca->1ed69cb->5fb12b8.
+BLUR: live here (frosted_system_interface=true, frosted=ExtremelyLow2; panel + System
+apps frost; Chrome does NOT - frosted_maximized_apps=false). Blur is rendered per frame
+and BlurState tracks renderer_id, so no obvious stale cache - and Chrome corrupting
+without blur means blur is at most partial. ONE candidate among ~100, not the answer.
+THE OWL FINDING, sharpened: the correct frame was "what changed between a build that
+was clean and one that isn't" - a regression with a fast oracle (VT round-trip, ~1 min,
+no sleep). I instead spent a week inside "why does the compositor paint wrong" and then
+"the compositor can't fix it". The DOE registered today is mis-framed (A ruled out by the
+user, D falsified, B low prior) and is SUPERSEDED by the bisect plan below.
+PLAN (respects ruling: S3 stays deep):
+  T1 VT round-trip on current 1.7.0-parity     -> validates the 1-minute oracle today
+  T2 deploy /root/comp-known-good-4ba024b1, VT  -> expected PASS; FAIL = environment drift
+  T3 S3 cycle on 4ba024b1                        -> ties VT oracle to the S3 symptom today
+  T4 VT on STOCK 3e84968d (building in worktree cosmic-comp-bisect) -> PASS = pure
+     upstream bisect (~8 builds); FAIL = suite needed at every step
+  then git bisect 3e84968d..epoch-1.7.0 with VT as oracle, suite held constant.
+#2821: NOT touched. Will need a correcting comment; content depends on the bisect.
+
+2026-09-14 20:49 "cosmic-comp crashed, had to restart session" = NOT a compositor crash.
+systemd-oomd swap-kill (zram 8G > 80% for hours) killed session-3.scope, the whole login
+session, comp pid 5336 included (_SYSTEMD_UNIT=session-3.scope; no comp coredump, no panic).
+Chain: 20:43 browser scope, 20:45 AndroidStudio scope, 20:49 session-3.scope. The
+session scope's ManagedOOMPreference=avoid was moot: oomd skips candidates <=5% of swap
+(v259 oomd-manager.h:22 THRESHOLD_SWAP_USED_PERCENT), every remaining app was under 409MB,
+so the session was the only eligible candidate. Pressure source: mempalace-daemon 10.4G anon
++2.4G swap (peak 18G, MemoryMax=infinity) in system.slice, outside the user.slice kill scope.
+The SELinux "cap_userns kill" popup is audit-only (systemd_oomd_t is a Fedora builtin
+permissive type). Build 4abffdc2 is NOT implicated. Full record: SystemReference ticket
+(filing blocked by classifier; body parked in session scratchpad oomd-session-kill-issue.md).
+
+2026-09-28 07:12-07:30 DESKTOP INPUT/RENDER LOCKOUT (comp 4abffdc2, uptime 3d23h, no crash).
+TWO DISTINCT DEFECTS, do not conflate:
+(A) MASTERLESS BUSY-LOOP (user-nominated; REAL, recorded): on VT-switch away, cosmic-comp
+    retries page-flips with no backoff. 07:18:52-53 emitted 23444+6274+5282 "Failed to submit
+    rendering: ... Page flip commit failed ... Permission denied (os error 13)" in 2 s; journald
+    logged "begin to drop messages due to rate-limiting" then "Suppressed 66285 messages from
+    session-3.scope"; 210,044 lines retained in a 50 s window; journals reached 2.3G. Same
+    signature as ledger TEST1 (2026-07-27, "~12k submit errors while masterless") and upstream
+    #2636. Cost: CPU + journald write amplification. It is a consequence of, and amplifier for,
+    (B) - it does not by itself explain dead input.
+(B) LOGIND DID NOT RETURN DRM MASTER OR INPUT ON VT RETURN (the lockout itself). At 07:26:26
+    with fgconsole=tty1 and `loginctl show-session 3` reporting Active=yes State=active, comp
+    ran resume() on all 4 outputs (instrumentation fired) and STILL got EACCES on every page
+    flip. /sys/kernel/debug/dri/0000:01:00.0/clients: systemd-logind pid 3743 holds master
+    (a=y); cosmic-comp pid 5409 a=n. Comp's open fds are ONLY /dev/dri/card1 + renderD128 - it
+    holds ZERO /dev/input/event* nodes (logind pid 3743 holds 8). Input is dead for the same
+    reason rendering is: the session-resume device handout never completed. D-Bus
+    Session.Active returned false while loginctl reported true - the activation handshake was
+    half-finished.
+    Comp event loop was NOT wedged: 18 threads all in futex/ep_poll, 3% CPU, 44 wayland clients
+    still connected, all 4 outputs still connected+enabled.
+FALSIFIED en route: (1) "cosmic-comp crashed" - never died, no coredump, no panic;
+(2) mouse hardware loss - Logitech receiver + every event-mouse node present;
+(3) "failed to set mode, trying to lower bandwidth usage" / "New screen configuration invalid!"
+    - misleading text; the underlying errno on every one is EACCES (no master), not bandwidth;
+(4) oomd - last kill 00:11:04, none near the event, session-3 still ManagedOOMPreference=omit.
+NEARBY (own defect, not this cause): chromium-mem-watchdog runs `gcore`, which is a gdb attach,
+    so it SIGSTOPs the Chromium main process for the whole dump: 07:12:57-07:16:59 = 4m02s
+    stopped, 14.7G peak, 9m37s CPU, on a browser at 12.8G. Re-fires whenever chromium >8G and
+    the 1h cooldown expires. That froze every Chromium window and is the likely reason the user
+    first reached for Ctrl-Alt-F2 at 07:18:52, which then triggered (A) and (B).
+RESOLUTION: session killed by user instruction (see below).
+  Recovery sequence (2026-09-28 07:30-07:32): SIGTERM cosmic-comp 5409 -> exited in 1 s.
+  cosmic-session 5305 then tried to restart cosmic-comp twice; both died immediately (code 1,
+  then 137) because seat0's active session was tty2, so the replacement could not take DRM
+  master either. cosmic-session IGNORED SIGTERM (still alive after 10 s, ep_poll) and needed
+  SIGKILL; it died in 1 s and greetd immediately brought up a fresh greeter (session c9,
+  tty1, Active=yes) with a new cosmic-comp. NOTE for the fix list: a compositor restart while
+  the seat is parked on another VT cannot succeed - cosmic-session retries it anyway with an
+  8 ms backoff, and cosmic-session not honouring SIGTERM is its own small defect.
+  Housekeeping same session: journal 2.3G -> 490M, systemd coredump store 2.5G -> 110M,
+  chromium gcore dumps 545M -> 126M (kept 20260928-071257). ~4.7G reclaimed.
