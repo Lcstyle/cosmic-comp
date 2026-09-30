@@ -24,7 +24,7 @@ use smithay::{
 };
 #[cfg(not(feature = "debug"))]
 use tracing::info;
-use tracing::{error, warn};
+use tracing::{debug, error, warn};
 
 use std::{os::unix::process::CommandExt, thread};
 
@@ -307,14 +307,30 @@ impl State {
                     &mut self.common.workspace_state.update(),
                     &self.common.event_loop_handle,
                 );
-                if let Ok(Some((target, _point))) = res {
-                    Shell::set_focus(
-                        self,
-                        Some(&target),
-                        seat,
-                        None,
-                        matches!(x, Action::MoveToWorkspace(_)),
-                    );
+                match res {
+                    Ok(Some((target, _point))) => {
+                        Shell::set_focus(
+                            self,
+                            Some(&target),
+                            seat,
+                            None,
+                            matches!(x, Action::MoveToWorkspace(_)),
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        // Workspaces are created on demand, so only `len + 1` of
+                        // them are ever addressable and a higher index simply does
+                        // not exist. `move_current` also refuses a move that would
+                        // be a no-op. Both are deliberate, but dropping the error
+                        // makes the shortcut look broken, so record why nothing
+                        // happened.
+                        debug!(
+                            ?err,
+                            workspace,
+                            "Ignoring workspace move: target does not exist, or the move would change nothing"
+                        );
+                    }
                 }
             }
 
@@ -333,15 +349,25 @@ impl State {
                     &self.common.event_loop_handle,
                 );
                 // If the active workspace changed, the cursor_follows_focus should probably be checked
-                if let Ok(Some((target, _point))) = res {
-                    std::mem::drop(shell);
-                    Shell::set_focus(
-                        self,
-                        Some(&target),
-                        seat,
-                        None,
-                        matches!(x, Action::MoveToLastWorkspace),
-                    );
+                match res {
+                    Ok(Some((target, _point))) => {
+                        std::mem::drop(shell);
+                        Shell::set_focus(
+                            self,
+                            Some(&target),
+                            seat,
+                            None,
+                            matches!(x, Action::MoveToLastWorkspace),
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        debug!(
+                            ?err,
+                            workspace,
+                            "Ignoring move to last workspace: target does not exist, or the move would change nothing"
+                        );
+                    }
                 }
             }
 
